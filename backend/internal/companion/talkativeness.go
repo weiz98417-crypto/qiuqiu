@@ -77,6 +77,9 @@ func (a *Agent) SetTalkativenessPreference(ctx context.Context, signalID, userID
 	if signalID == "" {
 		signalID = fmt.Sprintf("preferences:%s:%s:%d", userID, matchID, now.UnixNano())
 	}
+	if director, ok := a.director.(*relationship.Director); ok {
+		return director.SetTalkativeness(ctx, signalID, userID, matchID, action, target, now)
+	}
 	return a.director.Apply(ctx, relationship.Signal{
 		ID:         signalID,
 		Kind:       relationship.SignalPreferencesUpdated,

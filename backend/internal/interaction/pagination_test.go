@@ -8,7 +8,7 @@ import (
 
 func TestMemoryLedgerListPageUsesStableSemanticCursor(t *testing.T) {
 	ledger := NewMemoryLedger()
-	now := time.Date(2026, 9, 8, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	for _, event := range []Event{
 		{ID: "ended", Kind: KindPlaybackResult, PlaybackState: "ended", UserID: "u1", MatchID: "m1", CreatedAt: now},
 		{ID: "turn", Kind: KindTurnPlanned, UserID: "u1", MatchID: "m1", CreatedAt: now},

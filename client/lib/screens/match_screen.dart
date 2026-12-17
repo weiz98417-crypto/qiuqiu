@@ -78,8 +78,13 @@ class _MatchScreenState extends State<MatchScreen> {
   int _signalSequence = 0;
   Timer? _presentationReturnTimer;
   Timer? _clockTicker;
+  Timer? _lipsyncTimer;
   String _deviceId = '';
   String? _lastSentTalkativeness;
+  Map<String, dynamic>? _pendingStreamChunk;
+  final Map<int, _LipsyncSegment> _lipsyncSegments = {};
+  DateTime? _streamPlaybackStartedAt;
+  String? _streamPlaybackTraceId;
 
   bool get _continuousEnabled => _profile.continuousConversation;
   bool get _insideMatch =>
@@ -412,6 +417,15 @@ class _MatchScreenState extends State<MatchScreen> {
             ),
             source: message['source']?.toString());
         break;
+      case 'voice_stream_start':
+        _handleVoiceStreamStart(message);
+        break;
+      case 'voice_audio_chunk':
+        _handleVoiceAudioChunkMetadata(message);
+        break;
+      case 'voice_stream_end':
+        _handleVoiceStreamEnd(message);
+        break;
       case 'preferences':
         _handlePreferencesMessage(message);
         break;
@@ -422,6 +436,8 @@ class _MatchScreenState extends State<MatchScreen> {
         _handleFirstMeetingStatus(message);
         break;
       case 'interrupt':
+        _pendingStreamChunk = null;
+        _clearLipsyncPlayback();
         _sessionController.serverInterrupted();
         _runSessionCommands();
         break;
@@ -442,6 +458,10 @@ class _MatchScreenState extends State<MatchScreen> {
       final traceId = data?['traceId'] as String?;
       final presentation = CompanionPresentation.fromReplyData(data);
       final parts = splitReplyForDisplay(reply.trim());
+      final revision = _integer(data?['revision']);
+      final streaming = data?['streaming'] == true;
+      final finalRevision = data?['final'] != false;
+      final fallback = data?['fallback'] == true;
       _sessionController.receiveReply(
         text: parts.$1,
         detail: parts.$2,
@@ -450,6 +470,10 @@ class _MatchScreenState extends State<MatchScreen> {
         deliveryKey: data?['deliveryKey']?.toString(),
         traceId: traceId,
         presentation: presentation,
+        revision: revision,
+        streaming: streaming,
+        finalRevision: finalRevision,
+        fallback: fallback,
       );
       _runSessionCommands();
       return;
@@ -519,12 +543,163 @@ class _MatchScreenState extends State<MatchScreen> {
   }
 
   void _handleAudioBytes(Uint8List audioBytes) {
+    final streamMetadata = _pendingStreamChunk;
+    if (streamMetadata != null) {
+      _pendingStreamChunk = null;
+      if (streamMetadata['__discard'] == true) return;
+      _handleStreamAudioBytes(streamMetadata, audioBytes);
+      return;
+    }
     _sessionController.consumeAudio(
       audioBytes,
       soundEnabled: _profile.soundEnabled,
       continuousEnabled: _continuousEnabled,
     );
     _runSessionCommands();
+  }
+
+  void _handleVoiceStreamStart(Map<String, dynamic> message) {
+    final traceId = message['traceId']?.toString().trim() ?? '';
+    if (traceId.isEmpty) return;
+    final accepted = _sessionController.beginAudioStream(
+      traceId: traceId,
+      deliveryKey: message['deliveryKey']?.toString(),
+      soundEnabled: _profile.soundEnabled,
+    );
+    _runSessionCommands();
+    if (!accepted) return;
+    _cancelLipsyncTimer();
+    _lipsyncSegments.clear();
+    _streamPlaybackStartedAt = null;
+    _streamPlaybackTraceId = traceId;
+    unawaited(_audio.beginStream(
+      traceId: traceId,
+      deliveryKey: message['deliveryKey']?.toString(),
+      sampleRate: _integer(message['sampleRate']) ?? 24000,
+    ));
+  }
+
+  void _handleVoiceAudioChunkMetadata(Map<String, dynamic> message) {
+    final traceId = message['traceId']?.toString().trim() ?? '';
+    final segmentIndex = _integer(message['segmentIndex']) ?? 0;
+    final chunkIndex = _integer(message['chunkIndex']) ?? 0;
+    if (traceId.isEmpty) return;
+    if (!_sessionController.acceptAudioStreamChunk(
+      traceId: traceId,
+      segmentIndex: segmentIndex,
+      chunkIndex: chunkIndex,
+    )) {
+      _pendingStreamChunk = const <String, dynamic>{'__discard': true};
+      return;
+    }
+    _registerLipsyncSegment(message);
+    _pendingStreamChunk = message;
+    _runSessionCommands();
+  }
+
+  void _handleStreamAudioBytes(
+      Map<String, dynamic> metadata, Uint8List audioBytes) {
+    final traceId = metadata['traceId']?.toString().trim() ?? '';
+    if (traceId.isEmpty || audioBytes.isEmpty) return;
+    if (!_profile.soundEnabled) {
+      _sessionController.skipAudioStream(traceId);
+      _runSessionCommands();
+      return;
+    }
+    unawaited(_audio.appendStreamChunk(
+      traceId: traceId,
+      segmentIndex: _integer(metadata['segmentIndex']) ?? 0,
+      chunkIndex: _integer(metadata['chunkIndex']) ?? 0,
+      pcm: audioBytes,
+      finalChunk: metadata['finalChunk'] == true,
+    ));
+  }
+
+  void _handleVoiceStreamEnd(Map<String, dynamic> message) {
+    final traceId = message['traceId']?.toString().trim() ?? '';
+    if (traceId.isEmpty) return;
+    final status = message['status']?.toString() ?? 'completed';
+    final playEnd = _sessionController.endAudioStream(
+      traceId: traceId,
+      status: status,
+    );
+    _runSessionCommands();
+    if (status == 'completed' || status == 'interrupted') {
+      if (playEnd) {
+        unawaited(_audio.endStream(traceId: traceId, status: status));
+      }
+      return;
+    }
+    _pendingStreamChunk = null;
+    _clearLipsyncPlayback();
+    unawaited(_audio.endStream(traceId: traceId, status: status));
+  }
+
+  void _registerLipsyncSegment(Map<String, dynamic> metadata) {
+    final timeline = _map(metadata['lipsync']);
+    if (timeline == null) return;
+    final frames = timeline['frames'];
+    if (frames is! List || frames.isEmpty) return;
+    final traceId = metadata['traceId']?.toString().trim() ?? '';
+    if (traceId.isEmpty) return;
+    if (_streamPlaybackTraceId != null && _streamPlaybackTraceId != traceId) {
+      return;
+    }
+    final segmentIndex = _integer(metadata['segmentIndex']) ?? 0;
+    if (_lipsyncSegments.containsKey(segmentIndex)) return;
+    _lipsyncSegments[segmentIndex] = _LipsyncSegment(
+      traceId: traceId,
+      deliveryKey: metadata['deliveryKey']?.toString() ?? '',
+      segmentIndex: segmentIndex,
+      startMs: _integer(metadata['startMs']) ?? 0,
+      timeline: timeline,
+    );
+  }
+
+  void _maybeApplyLipsyncSegments() {
+    final startedAt = _streamPlaybackStartedAt;
+    if (startedAt == null || _lipsyncSegments.isEmpty) return;
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    final indexes = _lipsyncSegments.keys.toList()..sort();
+    int? nextDelay;
+    for (final index in indexes) {
+      final segment = _lipsyncSegments[index]!;
+      if (segment.applied) continue;
+      final delay = segment.startMs - elapsed;
+      if (delay <= 0) {
+        final state = _live2dKey.currentState;
+        state?.setLipsyncTimeline(
+          traceId: segment.traceId,
+          deliveryKey: segment.deliveryKey,
+          segmentIndex: segment.segmentIndex,
+          timeline: segment.timeline,
+        );
+        state?.startLipsync(segmentIndex: segment.segmentIndex, clockOffsetMs: 0);
+        segment.applied = true;
+      } else if (nextDelay == null || delay < nextDelay) {
+        nextDelay = delay;
+      }
+    }
+    if (nextDelay != null) {
+      _cancelLipsyncTimer();
+      _lipsyncTimer = Timer(Duration(milliseconds: nextDelay), () {
+        _lipsyncTimer = null;
+        _maybeApplyLipsyncSegments();
+      });
+    }
+  }
+
+  void _cancelLipsyncTimer() {
+    _lipsyncTimer?.cancel();
+    _lipsyncTimer = null;
+  }
+
+  void _clearLipsyncPlayback() {
+    _cancelLipsyncTimer();
+    _lipsyncSegments.clear();
+    _streamPlaybackStartedAt = null;
+    _streamPlaybackTraceId = null;
+    _live2dKey.currentState?.stopLipsync();
   }
 
   void _startStreamingCapture() {
@@ -658,6 +833,19 @@ class _MatchScreenState extends State<MatchScreen> {
     if (!mounted) return;
     if (state.status == AudioPlaybackStatus.failed) {
       debugPrint('Audio playback failed: ${state.error}');
+    }
+    if (state.status == AudioPlaybackStatus.started) {
+      _streamPlaybackTraceId = state.traceId;
+      _streamPlaybackStartedAt = DateTime.now();
+      _maybeApplyLipsyncSegments();
+    } else if (state.status == AudioPlaybackStatus.ended ||
+        state.status == AudioPlaybackStatus.interrupted ||
+        state.status == AudioPlaybackStatus.failed ||
+        state.status == AudioPlaybackStatus.blocked) {
+      _clearLipsyncPlayback();
+      if (state.status != AudioPlaybackStatus.blocked) {
+        _pendingStreamChunk = null;
+      }
     }
     _sessionController.dispatch(PlaybackSessionEvent(
       switch (state.status) {
@@ -1000,7 +1188,7 @@ class _MatchScreenState extends State<MatchScreen> {
               _socket.send(message);
             }
           case PauseAudioCommand():
-            unawaited(_audio.pause());
+            unawaited(_audio.stopWithFade());
           case PlayAudioCommand(:final audio, :final metadata):
             unawaited(_audio.playEncoded(
               audio,
@@ -1057,6 +1245,7 @@ class _MatchScreenState extends State<MatchScreen> {
   void dispose() {
     _presentationReturnTimer?.cancel();
     _clockTicker?.cancel();
+    _cancelLipsyncTimer();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -3104,4 +3293,22 @@ int? _integer(dynamic value) {
   if (value is int) return value;
   if (value is num) return value.toInt();
   return int.tryParse(value?.toString() ?? '');
+}
+
+
+class _LipsyncSegment {
+  final String traceId;
+  final String deliveryKey;
+  final int segmentIndex;
+  final int startMs;
+  final Map<String, dynamic> timeline;
+  bool applied = false;
+
+  _LipsyncSegment({
+    required this.traceId,
+    required this.deliveryKey,
+    required this.segmentIndex,
+    required this.startMs,
+    required this.timeline,
+  });
 }

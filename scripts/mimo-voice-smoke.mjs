@@ -1,6 +1,16 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { redactObject, redactText } from './evals/redact.mjs';
 
+if (process.env.QIUQIU_EVAL_REAL_PROVIDER !== '1' || (process.env.QIUQIU_EVAL_REAL_CONFIRM !== '1' && !process.argv.includes('--confirm-real'))) {
+  console.error(JSON.stringify({ ok: false, error: 'mimo voice smoke is opt-in only: set QIUQIU_EVAL_REAL_PROVIDER=1 and QIUQIU_EVAL_REAL_CONFIRM=1 or pass --confirm-real' }, null, 2));
+  process.exit(1);
+}
+const budgetUsd = Number.parseFloat(process.env.QIUQIU_EVAL_REAL_BUDGET_USD ?? '2');
+if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) {
+  console.error(JSON.stringify({ ok: false, error: 'QIUQIU_EVAL_REAL_BUDGET_USD must be greater than 0' }, null, 2));
+  process.exit(1);
+}
 const key = process.env.MIMO_API_KEY;
 if (!key) {
   console.error(JSON.stringify({ ok: false, error: 'MIMO_API_KEY is required' }, null, 2));
@@ -41,13 +51,13 @@ const tts = await post({
 const audio = tts.json?.choices?.[0]?.message?.audio?.data || '';
 const audioBytes = audio ? Buffer.from(audio.includes(',') ? audio.split(',').at(-1) : audio, 'base64').length : 0;
 if (!tts.ok || !audioBytes) {
-  console.error(JSON.stringify({
+  console.error(JSON.stringify(redactObject({
     ok: false,
     step: 'tts',
     status: tts.status,
     ms: tts.ms,
-    error: JSON.stringify(tts.json).slice(0, 500),
-  }, null, 2));
+    error: redactText(JSON.stringify(tts.json)).slice(0, 500),
+  }), null, 2));
   process.exit(1);
 }
 
@@ -65,12 +75,13 @@ const expectedAnchors = ['法比安', '亚马尔'];
 const matchedAnchors = expectedAnchors.filter((anchor) => recognized.includes(anchor));
 const acceptable = asr.ok && matchedAnchors.length >= 1;
 
-const summary = {
+const summary = redactObject({
   ok: acceptable,
   createdAt: new Date().toISOString(),
   tts: { status: tts.status, ms: tts.ms, audioBytes },
   asr: { status: asr.status, ms: asr.ms, text: recognized, matchedAnchors },
-};
+  budgetUsd,
+});
 console.log(JSON.stringify(summary, null, 2));
 if (process.env.QIUQIU_EVAL_ARTIFACT_DIR) {
   await mkdir(process.env.QIUQIU_EVAL_ARTIFACT_DIR, { recursive: true });

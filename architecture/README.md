@@ -48,3 +48,11 @@
 阅读尺度以 05 事件与数据流图为基准：03、04 两张时序图保持全链路首屏可见，02、06 两张 MVP 工程图收紧横向画布，避免节点文字因留白过宽而缩小。
 
 尺寸说明：`1440×900` 与 `1920×1080` 是浏览器验收视口，不是 HTML 图的固定像素尺寸。Archify 使用逻辑 `viewBox` 配合响应式 Viewer，同一张图可以在 1920×1080 屏幕展示；若把逻辑画布直接扩大到 1920，节点和文字会按比例缩小。需要演示或 PPT 素材时，在 Viewer 的导出菜单生成整图 PNG/SVG，或在 1920×1080 浏览器视口截图。
+
+## Wave 1 运行时补充（2026-12）
+
+- Prompt 与上下文：`backend/prompts/v1.0/` 是版本化 prompt bundle（`manifest.json` 记录 SHA-256 与状态，当前包含 `realizer_system.txt`）；`internal/promptbundle` 启动校验并在失败时回退内置基线；`internal/contextasm` 按受保护块与预算组装上下文并写入 Trace `contextSnapshot`。
+- 模型调用：`internal/modelgateway` 按角色（`default`/`realizer`/`director`）解析模型并记录 token/延迟/错误/降级，Trace 写入 `modelCalls`；`COMPANION_REALIZER_MODEL`、`CONTEXT_TARGET_TOKENS`、`CONTEXT_HARD_TOKENS` 配置角色模型与上下文预算。
+- 语音：BreezeBlue 为唯一 TTS（`BREEZE_*`），`internal/tts` 负责分句与确定性 20ms 口型时间线，`internal/conversation` 与 `cmd/server` 负责 `voice_stream_start/chunk/end` 分段投递与 `qiuqiu_reply` 渐进修订协议；`VOICE_STREAMING_ENABLED` 控制流式投递开关。
+- 可观测性：`internal/observability` 统一 JSON 日志与脱敏、轻量 span 记录（stdout/JSONL 或 OTLP HTTP JSON，`LOG_*`/`QIUQIU_TRACE_*`/`OTEL_EXPORTER_OTLP_ENDPOINT`）；`/health` 保持存活语义，`/ready` 汇总 PostgreSQL 与依赖状态。
+- 已移除旧 `internal/pipeline`、`internal/expression` 与根目录 `backend/main.go`；入口统一为 `cmd/server`。

@@ -13,20 +13,32 @@ const (
 )
 
 type Case struct {
-	Version  string                 `json:"version"`
-	ID       string                 `json:"id"`
-	Suite    string                 `json:"suite"`
-	Domain   string                 `json:"domain,omitempty"`
-	Priority string                 `json:"priority,omitempty"`
-	Owner    string                 `json:"owner,omitempty"`
-	Trials   int                    `json:"trials,omitempty"`
-	Tags     []string               `json:"tags,omitempty"`
-	Summary  string                 `json:"summary"`
-	Config   matchstate.MatchConfig `json:"config"`
-	Realizer *RealizerFixture       `json:"realizer,omitempty"`
-	Events   []EventStep            `json:"events,omitempty"`
-	Turns    []TurnStep             `json:"turns,omitempty"`
-	Final    FinalExpectation       `json:"final,omitempty"`
+	Version        string                 `json:"version"`
+	ID             string                 `json:"id"`
+	Suite          string                 `json:"suite"`
+	Domain         string                 `json:"domain,omitempty"`
+	Priority       string                 `json:"priority,omitempty"`
+	Owner          string                 `json:"owner,omitempty"`
+	Trials         int                    `json:"trials,omitempty"`
+	Tags           []string               `json:"tags,omitempty"`
+	Summary        string                 `json:"summary"`
+	Config         matchstate.MatchConfig `json:"config"`
+	Realizer       *RealizerFixture       `json:"realizer,omitempty"`
+	Preferences    *PreferencesFixture    `json:"preferences,omitempty"`
+	VoiceStreaming *VoiceStreamingFixture `json:"voiceStreaming,omitempty"`
+	Events         []EventStep            `json:"events,omitempty"`
+	Turns          []TurnStep             `json:"turns,omitempty"`
+	Final          FinalExpectation       `json:"final,omitempty"`
+}
+
+type PreferencesFixture struct {
+	UserID        string `json:"userId,omitempty"`
+	Talkativeness string `json:"talkativeness"`
+}
+
+type VoiceStreamingFixture struct {
+	Scenario string `json:"scenario"` // ordered | tts_fallback | interrupted
+	Reply    string `json:"reply"`
 }
 
 func (evalCase Case) EffectiveTrials() int {
@@ -51,6 +63,8 @@ type EventStep struct {
 
 type ProactiveExpectation struct {
 	UserID             string   `json:"userId,omitempty"`
+	Silent             bool     `json:"silent,omitempty"`
+	Talkativeness      string   `json:"talkativeness,omitempty"`
 	Exact              string   `json:"exact,omitempty"`
 	MustMention        []string `json:"mustMention,omitempty"`
 	MustNotMention     []string `json:"mustNotMention,omitempty"`
@@ -69,19 +83,21 @@ type TurnStep struct {
 }
 
 type TurnExpectation struct {
-	Intent             companion.Intent              `json:"intent,omitempty"`
-	Exact              string                        `json:"exact,omitempty"`
-	MustMention        []string                      `json:"mustMention,omitempty"`
-	MustNotMention     []string                      `json:"mustNotMention,omitempty"`
-	Reason             string                        `json:"reason,omitempty"`
-	RequiredTools      []string                      `json:"requiredTools,omitempty"`
-	ForbiddenTools     []string                      `json:"forbiddenTools,omitempty"`
-	RetrievedEventKeys []string                      `json:"retrievedEventKeys,omitempty"`
-	Voice              *companion.VoiceTraceMetadata `json:"voice,omitempty"`
-	ClaimKind          string                        `json:"claimKind,omitempty"`
-	ClaimStatus        companion.ClaimStatus         `json:"claimStatus,omitempty"`
-	ClaimCertainty     string                        `json:"claimCertainty,omitempty"`
-	ForbidClaim        bool                          `json:"forbidClaim,omitempty"`
+	Intent               companion.Intent              `json:"intent,omitempty"`
+	Talkativeness        string                        `json:"talkativeness,omitempty"`
+	TalkativenessChanged *bool                         `json:"talkativenessChanged,omitempty"`
+	Exact                string                        `json:"exact,omitempty"`
+	MustMention          []string                      `json:"mustMention,omitempty"`
+	MustNotMention       []string                      `json:"mustNotMention,omitempty"`
+	Reason               string                        `json:"reason,omitempty"`
+	RequiredTools        []string                      `json:"requiredTools,omitempty"`
+	ForbiddenTools       []string                      `json:"forbiddenTools,omitempty"`
+	RetrievedEventKeys   []string                      `json:"retrievedEventKeys,omitempty"`
+	Voice                *companion.VoiceTraceMetadata `json:"voice,omitempty"`
+	ClaimKind            string                        `json:"claimKind,omitempty"`
+	ClaimStatus          companion.ClaimStatus         `json:"claimStatus,omitempty"`
+	ClaimCertainty       string                        `json:"claimCertainty,omitempty"`
+	ForbidClaim          bool                          `json:"forbidClaim,omitempty"`
 }
 
 type FinalExpectation struct {
@@ -134,13 +150,13 @@ type Scorecard struct {
 }
 
 type Report struct {
-	SchemaVersion string            `json:"schemaVersion"`
-	StartedAt     time.Time         `json:"startedAt"`
-	FinishedAt    time.Time         `json:"finishedAt"`
-	GitRevision   string            `json:"gitRevision,omitempty"`
-	ConfigHash    string            `json:"configHash,omitempty"`
-	Scorecard     Scorecard         `json:"scorecard"`
-	Cases         []CaseResult      `json:"cases"`
-	Coverage      *CoverageReport   `json:"coverage,omitempty"`
-	Gate          *GateResult       `json:"gate,omitempty"`
+	SchemaVersion string          `json:"schemaVersion"`
+	StartedAt     time.Time       `json:"startedAt"`
+	FinishedAt    time.Time       `json:"finishedAt"`
+	GitRevision   string          `json:"gitRevision,omitempty"`
+	ConfigHash    string          `json:"configHash,omitempty"`
+	Scorecard     Scorecard       `json:"scorecard"`
+	Cases         []CaseResult    `json:"cases"`
+	Coverage      *CoverageReport `json:"coverage,omitempty"`
+	Gate          *GateResult     `json:"gate,omitempty"`
 }

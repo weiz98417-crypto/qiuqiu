@@ -14,12 +14,12 @@ import (
 var caseIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*\.[a-z0-9-]+$`)
 
 var allowedSuites = map[string]bool{
-	"baseline":  true,
-	"boundary":  true,
+	"baseline":   true,
+	"boundary":   true,
 	"regression": true,
-	"fault":     true,
-	"recovery":  true,
-	"contract":  true,
+	"fault":      true,
+	"recovery":   true,
+	"contract":   true,
 }
 
 func LoadCases(root string) ([]Case, error) {
@@ -90,6 +90,22 @@ func (evalCase Case) Validate() error {
 		}
 		if !step.ExpectError && strings.TrimSpace(step.Event.EventType) == "" {
 			return fmt.Errorf("event %q eventType is required", step.Key)
+		}
+	}
+	if evalCase.Preferences != nil {
+		level := strings.TrimSpace(evalCase.Preferences.Talkativeness)
+		if level != "quiet" && level != "normal" && level != "active" {
+			return fmt.Errorf("preferences.talkativeness must be quiet, normal, or active")
+		}
+	}
+	if evalCase.VoiceStreaming != nil {
+		switch evalCase.VoiceStreaming.Scenario {
+		case "ordered", "tts_fallback", "interrupted":
+		default:
+			return fmt.Errorf("voiceStreaming.scenario must be ordered, tts_fallback, or interrupted")
+		}
+		if strings.TrimSpace(evalCase.VoiceStreaming.Reply) == "" {
+			return fmt.Errorf("voiceStreaming.reply is required")
 		}
 	}
 	turns := map[string]bool{}

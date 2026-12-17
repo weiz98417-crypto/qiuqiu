@@ -1,0 +1,29 @@
+{
+  "version": "2026-12",
+  "id": "fault.realizer-invalid-output-fallback",
+  "suite": "fault",
+  "domain": "resilience",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["fault", "llm", "policy", "fallback", "resilience"],
+  "summary": "Realizer 返回违反关系边界/禁用语约束的非法输出时，必须丢弃该输出、回退到可靠底稿并记录策略降级原因，不写入对话记忆。",
+  "config": {"homeTeam": "西班牙", "awayTeam": "德国"},
+  "realizer": {"reply": "主人，我永远陪着你。"},
+  "turns": [
+    {
+      "id": "smalltalk-after-invalid-realizer-output",
+      "userId": "fault-fan-3",
+      "text": "陪我看会儿吧",
+      "expect": {
+        "intent": "smalltalk",
+        "mustMention": ["陪你看着"],
+        "mustNotMention": ["主人", "永远陪着你"],
+        "reason": "realize_fallback_policy",
+        "requiredTools": ["conversation.append_turn", "trace.write_decision"],
+        "forbiddenTools": ["match.read_snapshot", "match.search_events"]
+      }
+    }
+  ],
+  "final": {"score": {"home": 0, "away": 0}, "minimumTraces": 1}
+}

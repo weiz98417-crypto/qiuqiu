@@ -39,6 +39,6 @@
 
 ## 7. 文档、评测与验收
 
-- [ ] 7.1 更新 `README.md`、`backend/.env.example`、`docker-compose.yml` 与 `docs/evals/README.md`（Breeze 配置变量名、MiMo TTS 移除、流式语音/口型行为与降级说明，不写任何密钥）；验证：文档与实际配置/接口逐项对照。
-- [ ] 7.2 增加可复现的 mock Breeze 评测夹具与真实 Breeze opt-in 冒烟脚本（从本地 `backend/.env` 读取 key，记录首片/总耗时/时间戳统计到 `artifacts/evals/`，不输出 key）；验证：默认离线测试走 mock 通过，显式启用时本机真实冒烟记录可读且脱敏。
+- [x] 7.1 更新 `README.md`、`backend/.env.example`、`docker-compose.yml` 与 `docs/evals/README.md`（Breeze 配置变量名、MiMo TTS 移除、流式语音/口型行为与降级说明，不写任何密钥）；验证：文档与实际配置/接口逐项对照。
+- [x] 7.2 增加可复现的 mock Breeze 评测夹具与真实 Breeze opt-in 冒烟脚本（从本地 `backend/.env` 读取 key，记录首片/总耗时/时间戳统计到 `artifacts/evals/`，不输出 key）；验证：默认离线测试走 mock 通过，显式启用时本机真实冒烟记录可读且脱敏。
 - [ ] 7.3 补齐 Go/Dart/Playwright 回归用例（流式顺序、打断、静音跳过、校验失败替换、旧 `voice_audio` 兼容、口型时间线），并运行 `go test ./...`、`flutter test`（若环境可用）、`node scripts/evals/run.mjs --tier offline`（与 PR 级浏览器回归）；验证：所有用例通过并在报告/artifacts 中留下记录。

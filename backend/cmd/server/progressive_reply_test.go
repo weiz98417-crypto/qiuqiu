@@ -37,9 +37,9 @@ func (realizer *serverStreamingRealizer) RealizeStream(_ context.Context, _ comp
 }
 
 type collectedWSFrame struct {
-	kind     int
-	message  map[string]interface{}
-	binary   []byte
+	kind    int
+	message map[string]interface{}
+	binary  []byte
 }
 
 func readProgressiveWSTestFrames(t *testing.T, connection *websocket.Conn, until func(messages []map[string]interface{}) bool) ([]map[string]interface{}, []collectedWSFrame) {
@@ -88,7 +88,7 @@ func runProgressiveTurnWSServer(t *testing.T, chunks []string) (*httptest.Server
 		progressive := newProgressiveTurnDelivery(r.Context(), service, "user-1", "match-1", "conversation", "", "")
 		response, err := agent.HandleMessage(r.Context(), companion.MessageRequest{
 			SignalID: "progressive-ws-1", MatchID: "match-1", UserID: "user-1", Text: "在吗",
-			Now:   time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC),
+			Now:    time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC),
 			Stream: progressive.hooks(),
 		})
 		if err == nil && progressive.HasRevisions() {

@@ -327,3 +327,49 @@ func TestPostgresOpenThreadResolvesOnlyAfterUsedDelivery(t *testing.T) {
 		t.Fatalf("memories after delivery = %+v", afterDelivery.Memories)
 	}
 }
+
+func TestPostgresTalkativenessPreferenceSurvivesReopenAndMatches(t *testing.T) {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	matchStore, err := matchstate.OpenPostgresStore(ctx, databaseURL, "../../migrations")
+	if err != nil {
+		t.Fatalf("OpenPostgresStore: %v", err)
+	}
+	defer matchStore.Close()
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	userID := "talk-pg-user-" + suffix
+	now := time.Now().UTC()
+
+	repository, err := OpenPostgresRepository(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("OpenPostgresRepository: %v", err)
+	}
+	if _, err := NewDirector(repository).SetTalkativeness(ctx, "talk-pg-pref-"+suffix, userID, "talk-pg-match-1-"+suffix, "set", TalkativenessQuiet, now); err != nil {
+		repository.Close()
+		t.Fatalf("SetTalkativeness: %v", err)
+	}
+	repository.Close()
+
+	reopened, err := OpenPostgresRepository(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("reopen repository: %v", err)
+	}
+	defer reopened.Close()
+	director := NewDirector(reopened)
+	nextMatch, err := director.Apply(ctx, Signal{
+		ID: "talk-pg-open-" + suffix, Kind: SignalSessionOpened, UserID: userID, MatchID: "talk-pg-match-2-" + suffix, OccurredAt: now.Add(time.Second),
+	})
+	if err != nil || nextMatch.Relationship.Talkativeness != TalkativenessQuiet {
+		t.Fatalf("reopened cross-match talkativeness = %+v err=%v", nextMatch.Relationship, err)
+	}
+	if invalid, err := director.SetTalkativeness(ctx, "talk-pg-invalid-"+suffix, userID, "talk-pg-match-2-"+suffix, "set", "loud", now.Add(2*time.Second)); err != nil || invalid.Relationship.Talkativeness != TalkativenessQuiet {
+		t.Fatalf("invalid preference decision = %+v err=%v", invalid, err)
+	}
+	loaded, err := reopened.Load(ctx, userID, "talk-pg-match-2-"+suffix)
+	if err != nil || loaded.Relationship.Preferences.Talkativeness != TalkativenessQuiet {
+		t.Fatalf("loaded relationship prefs = %+v err=%v", loaded.Relationship.Preferences, err)
+	}
+}

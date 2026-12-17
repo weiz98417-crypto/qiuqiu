@@ -144,3 +144,20 @@ func TestLoadReadsPrivacyRetentionDays(t *testing.T) {
 		t.Fatal("negative privacy retention should fail validation")
 	}
 }
+
+func TestLoadReadsModelGatewayAndContextBudgetSettings(t *testing.T) {
+	t.Setenv("COMPANION_REALIZER_MODEL", "realizer-pro")
+	t.Setenv("CONTEXT_TARGET_TOKENS", "1800")
+	t.Setenv("CONTEXT_HARD_TOKENS", "3200")
+	cfg := Load()
+	if cfg.CompanionRealizerModel != "realizer-pro" || cfg.ContextTargetTokens != 1800 || cfg.ContextHardTokens != 3200 {
+		t.Fatalf("gateway/context config = %+v", cfg)
+	}
+	t.Setenv("COMPANION_REALIZER_MODEL", "")
+	t.Setenv("CONTEXT_TARGET_TOKENS", "")
+	t.Setenv("CONTEXT_HARD_TOKENS", "")
+	defaults := Load()
+	if defaults.CompanionRealizerModel != "" || defaults.ContextTargetTokens != 0 || defaults.ContextHardTokens != 0 {
+		t.Fatalf("gateway/context defaults = %+v", defaults)
+	}
+}

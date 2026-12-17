@@ -12,11 +12,11 @@ import (
 var errStreamValidationAborted = errors.New("stream validation aborted")
 
 type streamFailure struct {
-	rule        string
-	sentence    int
-	err         error
-	validation  bool
-	delivery    bool
+	rule       string
+	sentence   int
+	err        error
+	validation bool
+	delivery   bool
 }
 
 func (a *Agent) realizeReplyStreaming(

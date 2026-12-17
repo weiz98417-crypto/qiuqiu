@@ -117,7 +117,7 @@ func TestQuietSuppressesNonCriticalButKeepsCriticalManualAndUserTurns(t *testing
 	userTurn, err := director.Apply(context.Background(), Signal{
 		ID: "user-turn-1", Kind: SignalUserTurn, UserID: "user-1", MatchID: "match-1",
 		OccurredAt: now.Add(4 * time.Second), ReceivedAt: now.Add(4 * time.Second),
-		User: &UserSignal{Text: "现在几比几？"},
+		User:      &UserSignal{Text: "现在几比几？"},
 		Grounding: GroundedContent{Intent: "match_status_question", FactMode: FactModeDeterministic},
 	})
 	if err != nil {
@@ -189,4 +189,32 @@ func hasReason(decision Decision, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestDirectorSetTalkativenessPersistsAcrossReconnectAndMatches(t *testing.T) {
+	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
+	repo := NewMemoryRepository()
+	first, err := NewDirector(repo).SetTalkativeness(context.Background(), "pref-set-quiet", "user-1", "match-1", "set", TalkativenessQuiet, now)
+	if err != nil {
+		t.Fatalf("SetTalkativeness: %v", err)
+	}
+	if first.Relationship.Talkativeness != TalkativenessQuiet || len(first.ReasonCodes) == 0 {
+		t.Fatalf("decision = %+v", first)
+	}
+	// Retried signal is idempotent.
+	retried, err := NewDirector(repo).SetTalkativeness(context.Background(), "pref-set-quiet", "user-1", "match-1", "set", TalkativenessQuiet, now.Add(time.Second))
+	if err != nil || retried.ID != first.ID || retried.StateVersion != first.StateVersion || retried.Relationship.Talkativeness != TalkativenessQuiet {
+		t.Fatalf("retried decision = %+v err=%v, want idempotent %+v", retried, err, first)
+	}
+	// Reconnect (new director instance against the same repository) on another match keeps the level.
+	reconnected, err := NewDirector(repo).Apply(context.Background(), Signal{
+		ID: "session-reconnect-1", Kind: SignalSessionOpened, UserID: "user-1", MatchID: "match-2", OccurredAt: now.Add(2 * time.Second),
+	})
+	if err != nil || reconnected.Relationship.Talkativeness != TalkativenessQuiet {
+		t.Fatalf("reconnect decision = %+v err=%v", reconnected, err)
+	}
+	// Invalid level does not overwrite the persisted preference.
+	if invalid, err := NewDirector(repo).SetTalkativeness(context.Background(), "pref-invalid", "user-1", "match-2", "set", "loud", now.Add(3*time.Second)); err != nil || invalid.Relationship.Talkativeness != TalkativenessQuiet {
+		t.Fatalf("invalid decision = %+v err=%v", invalid, err)
+	}
 }

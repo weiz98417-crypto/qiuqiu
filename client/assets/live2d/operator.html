@@ -2741,13 +2741,14 @@ function renderMonitorVoice(traces) {
   host.innerHTML = voiceTraces.map((trace) => {
     const voice = trace.voice || {};
     const state = voice.playbackStatus || voice.ttsStatus || voice.asrStatus || '无状态';
+    const providerLabel = voice.ttsStreaming ? `${voice.ttsProvider || 'tts'} 流式` : (voice.ttsProvider || '');
     const failed = ['failed', 'error'].includes(state) || Boolean(voice.ttsError || voice.asrError);
     return `
       <div class="activity-row">
         <span class="mono">${escapeHTML(formatTraceTime(trace.createdAt))}</span>
         <b>${escapeHTML(trace.input ? '用户回答' : '主动播报')}</b>
         <span>${escapeHTML(trace.output || trace.input || '无文本')}</span>
-        <span class="source-state ${failed ? 'bad' : state === 'ok' ? 'ok' : ''}">${escapeHTML(state)}</span>
+        <span class="source-state ${failed ? 'bad' : state === 'ok' ? 'ok' : ''}">${escapeHTML(providerLabel ? `${state} · ${providerLabel}` : state)}</span>
       </div>
     `;
   }).join('');
@@ -3230,13 +3231,21 @@ function renderTraceDetail(trace) {
   const claim = trace.claim || null;
   const relationshipDecision = trace.relationshipDecision || null;
   const relationshipMemories = relationshipDecision?.memories || [];
+  const contextSnapshot = trace.contextSnapshot || null;
+  const contextBlocks = contextSnapshot?.blocks || [];
+  const modelCalls = trace.modelCalls || [];
+  const talkativeness = trace.talkativeness || relationshipDecision?.relationship?.talkativeness || '';
   host.innerHTML = `
     <div class="trace-field"><span>输入</span><div>${escapeHTML(trace.input || '[主动线] 导演台事件触发')}</div></div>
     <div class="trace-field"><span>意图</span><div>${escapeHTML(trace.intent || 'proactive')} / ${escapeHTML(traceReasonLabel(trace.reason))}</div></div>
     <div class="trace-field"><span>输出</span><div>${escapeHTML(trace.output || '无输出')}</div></div>
     <div class="trace-field"><span>性能</span><div class="mono">${Number(trace.latencyMs || 0)}ms / ${escapeHTML(formatTraceTime(trace.createdAt))}</div></div>
     ${trace.error ? `<div class="trace-field"><span>错误</span><div style="color:var(--error)">${escapeHTML(trace.error)}</div></div>` : ''}
-    ${voice ? `<div class="trace-field"><span>语音链路</span><pre class="trace-json">${escapeHTML(prettyJSON(voice))}</pre></div>` : ''}
+    ${talkativeness ? `<div class="trace-field"><span>话痨档位</span><div>${escapeHTML(talkativeness)}${trace.talkativenessChanged ? '（本轮变更）' : ''}</div></div>` : ''}
+    ${(trace.promptVersion || trace.promptHash || trace.promptSource) ? `<div class="trace-field"><span>Prompt Bundle</span><div class="mono">${escapeHTML(trace.promptVersion || '-')} / ${escapeHTML(trace.promptSource || 'builtin')} / ${escapeHTML(String(trace.promptHash || '').slice(0, 12))}</div></div>` : ''}
+    ${contextSnapshot ? `<div class="trace-field"><span>上下文快照</span><div class="mono">hash ${escapeHTML(String(contextSnapshot.hash || '').slice(0, 12))} · ${Number(contextSnapshot.totalTokens || 0)}/${Number(contextSnapshot.targetTokens || 0)}/${Number(contextSnapshot.hardTokens || 0)} tokens${contextSnapshot.trimmed ? ' · 已裁剪' : ''}</div><pre class="trace-json">${escapeHTML(prettyJSON(contextBlocks))}</pre></div>` : ''}
+    ${modelCalls.length ? `<div class="trace-field"><span>模型调用</span><pre class="trace-json">${escapeHTML(prettyJSON(modelCalls))}</pre></div>` : ''}
+    ${voice ? `<div class="trace-field"><span>语音链路</span><div class="mono">${escapeHTML(voice.ttsProvider || '')}${voice.ttsStreaming ? ' / streaming' : ''}${voice.firstChunkLatencyMs ? ' · 首片 ' + Number(voice.firstChunkLatencyMs) + 'ms' : ''}${voice.fallbackReason ? ' · 降级 ' + escapeHTML(voice.fallbackReason) : ''}</div><pre class="trace-json">${escapeHTML(prettyJSON(voice))}</pre></div>` : ''}
     ${claim ? `<div class="trace-field"><span>用户赛况核验</span><pre class="trace-json">${escapeHTML(prettyJSON(claim))}</pre></div>` : ''}
     ${relationshipDecision ? `<div class="trace-field"><span>关系决策</span><div>${escapeHTML(relationshipDecision.relationship?.stage || 'first_meeting')} / ${escapeHTML((relationshipDecision.actions || []).join(' + ') || 'silence')}</div></div>` : ''}
     ${relationshipMemories.length ? `<div class="trace-field"><span>本轮关系记忆</span><pre class="trace-json">${escapeHTML(prettyJSON(relationshipMemories))}</pre></div>` : ''}
@@ -3257,6 +3266,15 @@ function renderTraceDetail(trace) {
 }
 function traceReasonLabel(reason) {
   return ({
+    talkativeness_quiet: '话痨安静档静默',
+    talkativeness_control_lower: '下调话痨档位',
+    talkativeness_control_raise: '上调话痨档位',
+    talkativeness_control_set: '设定话痨档位',
+    realize_fallback_policy: '润色策略降级',
+    realize_fallback_error: '润色错误降级',
+    realize_stream_fallback_after_release: '流式校验失败后替换',
+    relationship_plan_realized: '关系策略润色',
+    relationship_match_reaction: '比赛事件主动反应',
     deterministic_companion_policy: '确定性陪看策略',
     proactive_event_line: '导演台主动线',
     operator_event_proactive_line: '导演台主动线',

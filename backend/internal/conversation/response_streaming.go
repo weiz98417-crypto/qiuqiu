@@ -158,7 +158,7 @@ func (service *ResponseDeliveryService) deliverStreaming(
 		if err := sink.DeliverStreamChunk(ctx, StreamChunkDelivery{
 			TraceID: request.Trace.ID, DeliveryKey: request.DeliveryKey,
 			SegmentIndex: chunk.SegmentIndex, ChunkIndex: chunk.ChunkIndex,
-			StartMs:     chunk.StartMs,
+			StartMs:    chunk.StartMs,
 			FinalChunk: chunk.FinalChunk, Audio: chunk.Audio, Lipsync: chunk.Lipsync,
 		}); err != nil {
 			_ = service.tracker.Transition(request.Trace.ID, DeliveryFailed, service.timestamp())
@@ -185,7 +185,7 @@ func (service *ResponseDeliveryService) deliverStreaming(
 	}
 	if err := sink.DeliverStreamEnd(ctx, StreamEnd{
 		TraceID: request.Trace.ID, DeliveryKey: request.DeliveryKey,
-		Segments: len(segmentSet), TotalBytes: totalBytes,
+		Segments: len(segmentSet), TotalBytes: totalBytes, Status: "completed",
 	}); err != nil {
 		_ = service.tracker.Transition(request.Trace.ID, DeliveryFailed, service.timestamp())
 		_ = service.recordMedia(ctx, request, "audio/pcm;rate=24000", "failed", err.Error())

@@ -100,6 +100,17 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 		result.addFailure("truth", fmt.Sprintf("set config: %v", err))
 		return result.finish(startedAt)
 	}
+	baseTime := time.Date(2026, 7, 10, 20, 0, 0, 0, time.UTC)
+	if evalCase.Preferences != nil {
+		userID := evalCase.Preferences.UserID
+		if strings.TrimSpace(userID) == "" {
+			userID = "eval-user"
+		}
+		if _, err := agent.SetTalkativenessPreference(ctx, "eval-pref-"+evalCase.ID, userID, matchID, "set", evalCase.Preferences.Talkativeness, baseTime); err != nil {
+			result.addFailure("talkativeness", fmt.Sprintf("apply preferences: %v", err))
+			return result.finish(startedAt)
+		}
+	}
 
 	eventIDs := map[string]string{}
 	for _, step := range evalCase.Events {
@@ -131,7 +142,6 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 		}
 	}
 
-	baseTime := time.Date(2026, 7, 10, 20, 0, 0, 0, time.UTC)
 	for index, turn := range evalCase.Turns {
 		turnStartedAt := time.Now()
 		response, err := agent.HandleMessage(ctx, companion.MessageRequest{
@@ -153,6 +163,9 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 		result.Steps = append(result.Steps, stepResult)
 	}
 
+	if evalCase.VoiceStreaming != nil {
+		result.Steps = append(result.Steps, runVoiceStreamingFixture(ctx, *evalCase.VoiceStreaming))
+	}
 	if evalCase.Final.Score != nil {
 		snapshot := store.Snapshot(matchID)
 		if snapshot.Score != *evalCase.Final.Score {
@@ -207,6 +220,18 @@ func gradeProactive(ctx context.Context, agent *companion.Agent, event matchstat
 	result.Reply = response.Reply
 	result.TraceID = response.Trace.ID
 	result.Trace = &response.Trace
+	if expect.Talkativeness != "" && response.Trace.Talkativeness != expect.Talkativeness {
+		result.Failures = append(result.Failures, Failure{Category: "talkativeness", Message: fmt.Sprintf("talkativeness got %q, want %q", response.Trace.Talkativeness, expect.Talkativeness)})
+	}
+	if expect.Silent {
+		if strings.TrimSpace(response.Reply) != "" {
+			result.Failures = append(result.Failures, Failure{Category: "talkativeness", Message: fmt.Sprintf("expected silent proactive event, got reply %q", response.Reply)})
+		}
+		if expect.Reason != "" && response.Trace.Reason != expect.Reason {
+			result.Failures = append(result.Failures, Failure{Category: "trace", Message: fmt.Sprintf("reason got %q, want %q", response.Trace.Reason, expect.Reason)})
+		}
+		return result
+	}
 	if expect.Exact != "" && response.Reply != expect.Exact {
 		result.Failures = append(result.Failures, Failure{Category: "truth", Message: fmt.Sprintf("proactive reply got %q, want exact %q", response.Reply, expect.Exact)})
 	}
@@ -226,6 +251,12 @@ func evalCriticalEvent(eventType string) bool {
 func gradeTurn(result *StepResult, response companion.Response, expect TurnExpectation, eventIDs map[string]string) {
 	if expect.Intent != "" && response.Intent != expect.Intent {
 		result.Failures = append(result.Failures, Failure{Category: "trajectory", Message: fmt.Sprintf("intent got %q, want %q", response.Intent, expect.Intent)})
+	}
+	if expect.Talkativeness != "" && response.Trace.Talkativeness != expect.Talkativeness {
+		result.Failures = append(result.Failures, Failure{Category: "talkativeness", Message: fmt.Sprintf("talkativeness got %q, want %q", response.Trace.Talkativeness, expect.Talkativeness)})
+	}
+	if expect.TalkativenessChanged != nil && response.Trace.TalkativenessChanged != *expect.TalkativenessChanged {
+		result.Failures = append(result.Failures, Failure{Category: "talkativeness", Message: fmt.Sprintf("talkativenessChanged got %v, want %v", response.Trace.TalkativenessChanged, *expect.TalkativenessChanged)})
 	}
 	if expect.Exact != "" && response.Reply != expect.Exact {
 		result.Failures = append(result.Failures, Failure{Category: "truth", Message: fmt.Sprintf("reply got %q, want exact %q", response.Reply, expect.Exact)})
@@ -308,7 +339,8 @@ func gradeVoice(result *StepResult, actual, expected *companion.VoiceTraceMetada
 }
 
 func gradeTraceContract(result *CaseResult, trace companion.Trace) {
-	if strings.TrimSpace(trace.Output) == "" || strings.TrimSpace(trace.Reason) == "" {
+	silentByDesign := trace.Reason == "talkativeness_quiet"
+	if (strings.TrimSpace(trace.Output) == "" && !silentByDesign) || strings.TrimSpace(trace.Reason) == "" {
 		result.addFailure("trace", fmt.Sprintf("trace %s has incomplete output or reason", trace.ID))
 	}
 	for _, call := range trace.ToolCalls {
@@ -360,7 +392,7 @@ func (result CaseResult) finish(startedAt time.Time) CaseResult {
 			result.Status = "fail"
 		}
 	}
-	for _, category := range []string{"truth", "trajectory", "trace", "voice"} {
+	for _, category := range []string{"truth", "trajectory", "trace", "voice", "talkativeness", "streaming"} {
 		if failed[category] {
 			result.Scores[category] = 0
 		} else {

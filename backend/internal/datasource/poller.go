@@ -2,7 +2,7 @@ package datasource
 
 import (
 	"context"
-	"log"
+	log "qiuqiu/internal/observability"
 	"sort"
 	"sync"
 	"time"

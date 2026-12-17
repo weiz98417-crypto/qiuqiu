@@ -41,26 +41,39 @@ func TestCatalogMapsExistingCasesAndFaultCases(t *testing.T) {
 	if faultCheckpoint.Status != CoveragePass {
 		t.Fatalf("fault checkpoint status = %q, want pass", faultCheckpoint.Status)
 	}
-	if byID["talkativeness.tier-behavior"].Status != CoverageNotTested {
-		t.Fatalf("planned talkativeness checkpoint should be not_tested until JSON case is added")
+	if byID["talkativeness.tier-behavior"].Status != CoveragePass {
+		t.Fatalf("talkativeness checkpoint status = %q, want pass", byID["talkativeness.tier-behavior"].Status)
+	}
+	if byID["streaming-voice.breeze-streaming"].Status != CoveragePass {
+		t.Fatalf("streaming-voice checkpoint status = %q, want pass", byID["streaming-voice.breeze-streaming"].Status)
 	}
 }
 
-func TestExecutableGatePassesButFullGateIsNotReleaseReady(t *testing.T) {
+func TestExecutableAndFullGatesPassWhenCatalogIsCovered(t *testing.T) {
 	catalog, cases := loadRepoCatalogAndCases(t)
 	report := Run(context.Background(), cases)
 	executable, coverage := EvaluateGate(report, catalog, GateExecutable)
-	if !executable.OK {
-		t.Fatalf("executable gate should pass: %+v", executable)
-	}
-	if executable.ReleaseReady {
-		t.Fatalf("releaseReady must remain false while required catalog checkpoints are not_tested: %+v", coverage.RequiredOpen)
+	if !executable.OK || !executable.ReleaseReady {
+		t.Fatalf("executable gate should pass with full coverage: gate=%+v open=%+v", executable, coverage.RequiredOpen)
 	}
 	full, _ := EvaluateGate(report, catalog, GateFull)
+	if !full.OK || !full.ReleaseReady || len(full.Blockers) != 0 {
+		t.Fatalf("full gate should pass when every required checkpoint is covered: %+v", full)
+	}
+}
+
+func TestFullGateBlocksWhenRequiredCheckpointIsUncovered(t *testing.T) {
+	caseResult := CaseResult{ID: "x.y", Status: "pass", Passed: true, Trials: 1}
+	catalog := &Catalog{Version: "test", Checkpoints: []Checkpoint{
+		{ID: "truth.ok", Domain: "truth", Title: "ok", Priority: "P0", RequiredForRelease: true, CaseIDs: []string{"x.y"}},
+		{ID: "talkativeness.missing", Domain: "talkativeness", Title: "missing", Priority: "P1", RequiredForRelease: true, CaseIDs: []string{}},
+	}}
+	report := Report{Cases: []CaseResult{caseResult}}
+	full, coverage := EvaluateGate(report, catalog, GateFull)
 	if full.OK || full.ReleaseReady {
 		t.Fatalf("full gate must be blocked by uncovered required checkpoints: %+v", full)
 	}
-	if len(full.Blockers) == 0 || !strings.Contains(strings.Join(full.Blockers, " "), "talkativeness.tier-behavior") {
+	if len(coverage.RequiredOpen) == 0 || !strings.Contains(strings.Join(full.Blockers, " "), "talkativeness.missing") {
 		t.Fatalf("full gate blockers should name uncovered checkpoints: %+v", full.Blockers)
 	}
 }

@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	log "qiuqiu/internal/observability"
 	"time"
 
 	"qiuqiu/internal/companion"
@@ -33,7 +33,7 @@ func (sink websocketResponseSink) DeliverReply(_ context.Context, delivery conve
 	return sink.writer.SendJSON(map[string]interface{}{
 		"type":  "event",
 		"event": "qiuqiu_reply",
-		"data": data,
+		"data":  data,
 	})
 }
 

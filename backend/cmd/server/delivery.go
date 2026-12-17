@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	log "qiuqiu/internal/observability"
 	"time"
 
 	"qiuqiu/internal/companion"

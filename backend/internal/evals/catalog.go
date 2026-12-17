@@ -43,11 +43,11 @@ type CheckpointCoverage struct {
 }
 
 type CoverageReport struct {
-	CatalogVersion string               `json:"catalogVersion"`
-	Checkpoints    []CheckpointCoverage `json:"checkpoints"`
-	DomainSummary  map[string]map[string]int `json:"domainSummary"`
-	RequiredOpen   []string             `json:"requiredOpen,omitempty"`
-	AllRequiredPass bool                `json:"allRequiredPass"`
+	CatalogVersion  string                    `json:"catalogVersion"`
+	Checkpoints     []CheckpointCoverage      `json:"checkpoints"`
+	DomainSummary   map[string]map[string]int `json:"domainSummary"`
+	RequiredOpen    []string                  `json:"requiredOpen,omitempty"`
+	AllRequiredPass bool                      `json:"allRequiredPass"`
 }
 
 func LoadCatalog(path string) (*Catalog, error) {

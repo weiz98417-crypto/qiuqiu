@@ -20,6 +20,22 @@ func NewDirector(repository StateRepository) *Director {
 	return &Director{repository: repository}
 }
 
+// SetTalkativeness is the director entry point for persisting the user's
+// talkativeness preference through the same idempotent signal/CAS path as
+// other relationship state updates.
+func (d *Director) SetTalkativeness(ctx context.Context, signalID, userID, matchID, action, target string, now time.Time) (Decision, error) {
+	signalID = strings.TrimSpace(signalID)
+	if signalID == "" {
+		signalID = fmt.Sprintf("preferences:%s:%s:%s:%d", strings.TrimSpace(userID), strings.TrimSpace(matchID), strings.TrimSpace(action), now.UnixNano())
+	}
+	return d.Apply(ctx, Signal{
+		ID: signalID, Kind: SignalPreferencesUpdated,
+		UserID: strings.TrimSpace(userID), MatchID: strings.TrimSpace(matchID),
+		OccurredAt: now, ReceivedAt: time.Now().UTC(),
+		Preferences: &PreferencesSignal{Action: strings.TrimSpace(action), Talkativeness: strings.TrimSpace(target)},
+	})
+}
+
 func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 	if d == nil || d.repository == nil {
 		return Decision{}, errors.New("relationship director is not configured")

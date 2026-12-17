@@ -450,4 +450,3 @@ func (session *ProgressiveReplySession) Discard() {
 	session.closeJobs()
 	<-session.pumpDone
 }
-

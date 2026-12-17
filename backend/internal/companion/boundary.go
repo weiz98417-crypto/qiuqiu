@@ -116,6 +116,13 @@ func CompanionToolSchemas() []ToolSchema {
 			Output:            map[string]string{"ok": "bool"},
 		},
 		{
+			Name:              "relationship.set_talkativeness",
+			Description:       "Persist the user's talkativeness preference (quiet/normal/active) through the relationship director.",
+			MutatesMatchFacts: false,
+			Input:             map[string]string{"action": "lower|raise|set", "level": "quiet|normal|active"},
+			Output:            map[string]string{"talkativeness": "string"},
+		},
+		{
 			Name:              "response.emit_companion_reply",
 			Description:       "Deliver the final companion reply back to the realtime backend.",
 			MutatesMatchFacts: false,

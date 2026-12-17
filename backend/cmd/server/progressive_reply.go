@@ -13,13 +13,13 @@ import (
 // progressiveTurnDelivery bridges streaming realizer callbacks (validated
 // sentences + final revision) to a ProgressiveReplySession.
 type progressiveTurnDelivery struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	service  *conversation.ResponseDeliveryService
-	userID   string
-	matchID  string
-	source   string
-	eventID  string
+	mu          sync.Mutex
+	ctx         context.Context
+	service     *conversation.ResponseDeliveryService
+	userID      string
+	matchID     string
+	source      string
+	eventID     string
 	deliveryKey string
 
 	session   *conversation.ProgressiveReplySession

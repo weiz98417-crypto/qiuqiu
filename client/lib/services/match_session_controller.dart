@@ -161,6 +161,10 @@ class MatchSessionController extends ChangeNotifier {
   final DeliveryDeduplicator _seenReactions = DeliveryDeduplicator();
   final DeliveryDeduplicator _seenPresentations = DeliveryDeduplicator();
   final DeliveryDeduplicator _seenAudio = DeliveryDeduplicator();
+  final DeliveryDeduplicator _seenAudioStreams = DeliveryDeduplicator();
+  final Map<String, _StreamAudioState> _audioStreams = {};
+  final LinkedHashSet<String> _tombstonedAudioTraces = LinkedHashSet<String>();
+  final Map<String, int> _replyRevisions = {};
   final Queue<ReconnectVoiceFallback> _reconnectVoiceFallbacks =
       Queue<ReconnectVoiceFallback>();
   bool _manualReconnectInProgress = false;
@@ -472,6 +476,7 @@ class MatchSessionController extends ChangeNotifier {
         return _state;
       case AudioQueueClearedSessionEvent():
         _pendingAudio.clear();
+        _tombstoneAudioStreams();
         _publish(_state.copyWith(pendingAudioCount: 0));
         return _state;
       case MatchSnapshotSessionEvent(:final snapshot, :final now):
@@ -600,6 +605,8 @@ class MatchSessionController extends ChangeNotifier {
   }
 
   MatchSessionState interrupt() {
+    _tombstoneAudioStreams();
+    _commands.add(const PauseAudioCommand());
     final phase = _state.phase == MatchSessionPhase.userSpeaking ||
             _state.phase == MatchSessionPhase.understanding
         ? _state.phase
@@ -610,6 +617,7 @@ class MatchSessionController extends ChangeNotifier {
 
   MatchSessionState serverInterrupted() {
     _pendingAudio.clear();
+    _tombstoneAudioStreams();
     _commands.add(const PauseAudioCommand());
     _commands.add(const CancelPresentationReturnCommand());
     final phase = _state.phase == MatchSessionPhase.userSpeaking ||
@@ -835,16 +843,38 @@ class MatchSessionController extends ChangeNotifier {
     String? deliveryKey,
     String? traceId,
     CompanionPresentation? presentation,
+    int? revision,
+    bool streaming = false,
+    bool finalRevision = true,
+    bool fallback = false,
   }) {
-    if (source == 'match_reaction' &&
-        !_seenReactions.remember(deliveryKey ?? eventId)) {
-      return false;
+    final normalizedTraceId = traceId?.trim() ?? '';
+    final normalizedDeliveryKey = deliveryKey?.trim() ?? '';
+    final revisionKey = normalizedTraceId.isNotEmpty
+        ? normalizedTraceId
+        : (normalizedDeliveryKey.isNotEmpty
+            ? normalizedDeliveryKey
+            : (source ?? ''));
+    if (revision != null) {
+      final previous = _replyRevisions[revisionKey];
+      if (previous != null && revision <= previous) return false;
+      _replyRevisions[revisionKey] = revision;
+      if (_replyRevisions.length > 256) {
+        _replyRevisions.remove(_replyRevisions.keys.first);
+      }
+    }
+    if (finalRevision) {
+      if (source == 'match_reaction' &&
+          !_seenReactions.remember(deliveryKey ?? eventId)) {
+        return false;
+      }
     }
     if (source == 'match_reaction' &&
         isRetractedMatchReaction(eventId, _state.retractedFactIds)) {
       return false;
     }
     final isFirstMeeting = source == 'first_meeting';
+    final isFinal = finalRevision;
     if (source == 'match_reaction') {
       _activeMatchReactionEventId = eventId?.trim();
     } else {
@@ -860,19 +890,19 @@ class MatchSessionController extends ChangeNotifier {
       phase: isFirstMeeting
           ? MatchSessionPhase.welcoming
           : MatchSessionPhase.understanding,
-      firstMeetingCompleted: isFirstMeeting ? true : null,
-      awaitingFirstMeetingGreeting:
-          isFirstMeeting ? true : _state.awaitingFirstMeetingGreeting,
+      firstMeetingCompleted: isFirstMeeting && isFinal ? true : null,
+      awaitingFirstMeetingGreeting: isFirstMeeting && isFinal
+          ? true
+          : _state.awaitingFirstMeetingGreeting,
       activePresentation: presentation,
       expression:
           presentation?.expression ?? (isFirstMeeting ? 'happy' : 'chat'),
       motion: presentation?.motion ?? (isFirstMeeting ? 'hello' : 'speak'),
     ));
-    if (isFirstMeeting) {
+    if (isFirstMeeting && isFinal) {
       _commands.add(const PersistFirstMeetingCommand());
     }
-    final normalizedTraceId = traceId?.trim() ?? '';
-    if (normalizedTraceId.isNotEmpty) {
+    if (normalizedTraceId.isNotEmpty && isFinal) {
       _commands.add(SendSocketCommand(
           {'type': 'reply_displayed', 'traceId': normalizedTraceId}));
     }
@@ -920,6 +950,96 @@ class MatchSessionController extends ChangeNotifier {
       String expression, String motion) {
     _publish(_state.copyWith(expression: expression, motion: motion));
     return _state;
+  }
+
+  bool beginAudioStream({
+    required String traceId,
+    String? deliveryKey,
+    required bool soundEnabled,
+  }) {
+    final normalizedTraceId = traceId.trim();
+    if (normalizedTraceId.isEmpty) return false;
+    if (_tombstonedAudioTraces.contains(normalizedTraceId)) return false;
+    final normalizedKey = deliveryKey?.trim().isNotEmpty == true
+        ? deliveryKey!.trim()
+        : normalizedTraceId;
+    if (!_seenAudioStreams.remember(normalizedKey)) return false;
+    if (!soundEnabled) {
+      _tombstonedAudioTraces.add(normalizedTraceId);
+      _trimTombstones();
+      _commands.add(SendSocketCommand({
+        'type': 'voice_playback',
+        'traceId': normalizedTraceId,
+        'state': 'skipped',
+      }));
+      return false;
+    }
+    _audioStreams[normalizedTraceId] = _StreamAudioState(
+      traceId: normalizedTraceId,
+      deliveryKey: normalizedKey,
+    );
+    return true;
+  }
+
+  bool acceptAudioStreamChunk({
+    required String traceId,
+    required int segmentIndex,
+    required int chunkIndex,
+  }) {
+    final state = _audioStreams[traceId.trim()];
+    if (state == null) return false;
+    final pair = '$segmentIndex:$chunkIndex';
+    if (state.seenChunks.contains(pair)) return false;
+    if (segmentIndex < state.lastSegment) return false;
+    if (segmentIndex == state.lastSegment && chunkIndex <= state.lastChunk) {
+      return false;
+    }
+    state.seenChunks.add(pair);
+    state.lastSegment = segmentIndex;
+    state.lastChunk = chunkIndex;
+    return true;
+  }
+
+  bool endAudioStream({required String traceId, String status = 'completed'}) {
+    final normalized = traceId.trim();
+    final state = _audioStreams.remove(normalized);
+    if (state == null) return false;
+    _tombstonedAudioTraces.add(normalized);
+    _trimTombstones();
+    if (status != 'completed' && status != 'interrupted') {
+      _commands.add(const PauseAudioCommand());
+      return false;
+    }
+    return true;
+  }
+
+  void skipAudioStream(String traceId) {
+    final normalized = traceId.trim();
+    if (normalized.isEmpty || _tombstonedAudioTraces.contains(normalized)) {
+      return;
+    }
+    _tombstonedAudioTraces.add(normalized);
+    _trimTombstones();
+    _audioStreams.remove(normalized);
+    _commands.add(SendSocketCommand({
+      'type': 'voice_playback',
+      'traceId': normalized,
+      'state': 'skipped',
+    }));
+  }
+
+  void _tombstoneAudioStreams() {
+    for (final key in _audioStreams.keys) {
+      _tombstonedAudioTraces.add(key);
+    }
+    _audioStreams.clear();
+    _trimTombstones();
+  }
+
+  void _trimTombstones() {
+    while (_tombstonedAudioTraces.length > 256) {
+      _tombstonedAudioTraces.remove(_tombstonedAudioTraces.first);
+    }
   }
 
   void queueAudioMetadata(PendingAudio metadata, {String? source}) {
@@ -1354,4 +1474,15 @@ Map<String, dynamic>? _map(dynamic value) {
   if (value is Map<String, dynamic>) return value;
   if (value is Map) return value.cast<String, dynamic>();
   return null;
+}
+
+
+class _StreamAudioState {
+  final String traceId;
+  final String deliveryKey;
+  final Set<String> seenChunks = <String>{};
+  int lastSegment = -1;
+  int lastChunk = -1;
+
+  _StreamAudioState({required this.traceId, required this.deliveryKey});
 }

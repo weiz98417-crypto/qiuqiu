@@ -80,7 +80,7 @@ func streamingTestAgent(realizer ReplyRealizer) *Agent {
 func streamingTestRequest(signalID, text string, hooks *ReplyStreamHooks) MessageRequest {
 	return MessageRequest{
 		SignalID: signalID, MatchID: "match-1", UserID: "user-1", Text: text,
-		Now:   time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC),
+		Now:    time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC),
 		Stream: hooks,
 	}
 }
@@ -332,7 +332,7 @@ func TestAgentAnchoredAndFactTurnsNeverUseUnvalidatedStreaming(t *testing.T) {
 			WithRealizer(realizer, time.Second)
 		fact, err := agent.HandleMessage(context.Background(), MessageRequest{
 			SignalID: "fact-1", MatchID: "match-1", UserID: "user-1", Text: "现在几比几？",
-			Now:   time.Date(2026, 7, 17, 6, 32, 0, 0, time.UTC),
+			Now:    time.Date(2026, 7, 17, 6, 32, 0, 0, time.UTC),
 			Stream: collected.hooks(),
 		})
 		if err != nil {
@@ -350,8 +350,8 @@ func TestAgentAnchoredAndFactTurnsNeverUseUnvalidatedStreaming(t *testing.T) {
 func TestRealizedValidatorRuleMatrix(t *testing.T) {
 	decision := relationship.Decision{Speech: &relationship.SpeechPlan{Content: relationship.ContentPolicy{
 		MaxSentences: 2, MaxCharacters: 30, QuestionAllowed: false,
-		ForbiddenClaims: []string{"new_score", "new_player", "new_event"},
-		ForbiddenTopics: []string{"工作细节"},
+		ForbiddenClaims:    []string{"new_score", "new_player", "new_event"},
+		ForbiddenTopics:    []string{"工作细节"},
 		RecentPhraseHashes: []uint64{phraseHash("在，看着呢。")},
 	}}}
 	tests := []struct {

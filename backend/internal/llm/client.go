@@ -334,6 +334,19 @@ func (c *Client) ModelName() string {
 	return c.model
 }
 
+// WithModel returns a shallow copy that shares the HTTP client and circuit
+// breaker with the original while overriding the model identifier.
+func (c *Client) WithModel(model string) *Client {
+	if c == nil {
+		return nil
+	}
+	clone := *c
+	if strings.TrimSpace(model) != "" {
+		clone.model = strings.TrimSpace(model)
+	}
+	return &clone
+}
+
 func (c *Client) setAuthHeaders(req *http.Request) {
 	if strings.Contains(c.baseURL, "xiaomimimo.com") || strings.HasPrefix(c.model, "mimo-") {
 		req.Header.Set("api-key", c.apiKey)

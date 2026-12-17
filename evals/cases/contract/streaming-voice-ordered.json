@@ -1,0 +1,17 @@
+{
+  "version": "2026-12",
+  "id": "contract.streaming-voice-ordered",
+  "suite": "contract",
+  "domain": "streaming-voice",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["streaming", "tts", "lipsync"],
+  "summary": "流式语音按句切分并按 segment 顺序下发，每块携带确定性口型时间线并聚合完成事件。",
+  "config": {"homeTeam": "西班牙", "awayTeam": "德国"},
+  "voiceStreaming": {
+    "scenario": "ordered",
+    "reply": "球进了！这脚传球真的很漂亮，完全把防线拉开了。"
+  },
+  "final": {"minimumTraces": 0}
+}

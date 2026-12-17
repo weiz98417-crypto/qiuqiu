@@ -1,0 +1,80 @@
+{
+  "version": "2026-12",
+  "id": "regression.talkativeness-tiers",
+  "suite": "regression",
+  "domain": "talkativeness",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["talkativeness", "preferences", "proactive"],
+  "summary": "三档话痨偏好：quiet 下普通事件静默但关键事件仍播，语音/文本控制命令调整并持久化档位。",
+  "config": {"homeTeam": "西班牙", "awayTeam": "德国"},
+  "preferences": {"userId": "talk-fan-1", "talkativeness": "quiet"},
+  "events": [
+    {
+      "key": "quiet-shot",
+      "event": {
+        "eventType": "shot",
+        "period": "first_half",
+        "clock": "10:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "playerName": "佩德里",
+        "description": "佩德里远射。",
+        "proactiveText": "这脚射门可惜了。",
+        "factStatus": "confirmed",
+        "factRevision": 1
+      },
+      "proactive": {
+        "userId": "talk-fan-1",
+        "silent": true,
+        "reason": "talkativeness_quiet",
+        "talkativeness": "quiet"
+      }
+    },
+    {
+      "key": "quiet-goal",
+      "event": {
+        "eventType": "goal",
+        "period": "first_half",
+        "clock": "20:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "playerName": "佩德里",
+        "score": {"home": 1, "away": 0},
+        "intensity": 5,
+        "description": "佩德里禁区内破门。",
+        "proactiveText": "进了！佩德里这脚太关键了。",
+        "factStatus": "confirmed",
+        "factRevision": 2
+      },
+      "proactive": {
+        "userId": "talk-fan-1",
+        "mustMention": ["佩德里"],
+        "reason": "relationship_match_reaction",
+        "talkativeness": "quiet"
+      }
+    }
+  ],
+  "turns": [
+    {
+      "id": "raise-to-active",
+      "userId": "talk-fan-1",
+      "text": "热闹模式",
+      "expect": {"intent": "control_command", "mustMention": ["热闹"], "talkativeness": "active", "talkativenessChanged": true}
+    },
+    {
+      "id": "lower-to-normal",
+      "userId": "talk-fan-1",
+      "text": "正常模式",
+      "expect": {"intent": "control_command", "mustMention": ["正常"], "talkativeness": "normal", "talkativenessChanged": true}
+    },
+    {
+      "id": "lower-to-quiet",
+      "userId": "talk-fan-1",
+      "text": "你先少说一点",
+      "expect": {"intent": "control_command", "mustMention": ["少说"], "talkativeness": "quiet", "talkativenessChanged": true}
+    }
+  ],
+  "final": {"score": {"home": 1, "away": 0}, "minimumTraces": 5}
+}

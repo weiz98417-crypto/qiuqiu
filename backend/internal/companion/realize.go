@@ -21,15 +21,24 @@ const DefaultRealizerSystemPrompt = `你是球球的语言实现层，只负责�
 沟通动作包含 recall 且给出未完话题时，必须在台词里明确说出该话题。
 只输出最终台词，不解释规则。`
 
+// ReplyModelClient is the model surface required by the realizer; it is
+// satisfied by *llm.Client and modelgateway.RoleClient.
+type ReplyModelClient interface {
+	GenerateWithMessages(ctx context.Context, messages []llm.Message, temperature float64) (*llm.GenerateResult, error)
+	StreamWithMessages(ctx context.Context, messages []llm.Message, temperature float64) <-chan llm.StreamChunk
+	ModelName() string
+}
+
 type LLMReplyRealizer struct {
-	client        *llm.Client
+	client        ReplyModelClient
 	systemPrompt  string
 	promptVersion string
 	promptHash    string
 	promptSource  string
+	contextPolicy contextasm.Policy
 }
 
-func NewLLMReplyRealizer(client *llm.Client) *LLMReplyRealizer {
+func NewLLMReplyRealizer(client ReplyModelClient) *LLMReplyRealizer {
 	if client == nil {
 		return nil
 	}
@@ -38,6 +47,13 @@ func NewLLMReplyRealizer(client *llm.Client) *LLMReplyRealizer {
 		systemPrompt: DefaultRealizerSystemPrompt,
 		promptSource: "builtin",
 	}
+}
+
+func (realizer *LLMReplyRealizer) WithContextPolicy(policy contextasm.Policy) *LLMReplyRealizer {
+	if realizer != nil {
+		realizer.contextPolicy = policy
+	}
+	return realizer
 }
 
 func (realizer *LLMReplyRealizer) WithSystemPrompt(prompt string) *LLMReplyRealizer {
@@ -209,7 +225,7 @@ func (realizer *LLMReplyRealizer) buildMessages(req RealizationRequest) ([]llm.M
 			Content: fmt.Sprintf("用户原话：%s\n意图：%s", req.UserInput, req.Intent),
 		},
 	}
-	assembled, err := contextasm.Assemble(blocks, contextasm.Policy{}, contextasm.Provenance{
+	assembled, err := contextasm.Assemble(blocks, realizer.contextPolicy, contextasm.Provenance{
 		Version: realizer.promptVersion,
 		Hash:    realizer.promptHash,
 		Source:  realizer.promptSource,

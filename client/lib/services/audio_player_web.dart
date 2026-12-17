@@ -108,6 +108,18 @@ class AudioPlayerService {
 
   Future<void> pause({bool notify = true}) async {
     _runJavaScript('''
+      if (window.__qAudioStreams) {
+        Object.keys(window.__qAudioStreams).forEach(function(key) {
+          var stream = window.__qAudioStreams[key];
+          try {
+            stream.ended = true;
+            stream.sources.forEach(function(source) {
+              try { source.stop(); } catch (e) {}
+            });
+          } catch (e) {}
+        });
+        window.__qAudioStreams = {};
+      }
       if (window.__qAudio) {
         window.__qAudio.__qCancelled = true;
         if (window.__qAudioPending === window.__qAudio) window.__qAudioPending = null;
@@ -197,6 +209,194 @@ class AudioPlayerService {
       _stateController.add(
         AudioState(status: status, traceId: traceId, error: error),
       );
+    }
+  }
+
+  Future<void> beginStream({
+    required String traceId,
+    String? deliveryKey,
+    int sampleRate = 24000,
+  }) async {
+    if (_muted || _disposed || traceId.isEmpty) return;
+    _ensureBridge();
+    _currentTraceId = traceId;
+    _eventPoll ??= Timer.periodic(
+      const Duration(milliseconds: 50),
+      (_) => _readPlaybackEvent(),
+    );
+    final encodedTraceId = jsonEncode(traceId);
+    _runJavaScript('''
+      (function() {
+        function emit(traceId, state, message) {
+          var bridge = document.getElementById('__qAudioDiv');
+          if (!bridge) return;
+          window.__qAudioState = state;
+          if (state === 'failed') window.__qAudioLastError = message || '';
+          var previous = bridge.textContent;
+          var event = JSON.stringify({state: state, message: message || '', traceId: traceId});
+          bridge.textContent = (previous && previous !== 'null' ? previous : '') + event + '\n';
+        }
+        window.__qAudioEmit = emit;
+        if (!window.__qAudioCtx) {
+          try { window.__qAudioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+        }
+        if (!window.__qAudioStreams) window.__qAudioStreams = {};
+        window.__qAudioStreams[$encodedTraceId] = {
+          traceId: $encodedTraceId,
+          deliveryKey: ${jsonEncode(deliveryKey ?? '')},
+          sampleRate: $sampleRate,
+          sources: [],
+          nextTime: 0,
+          started: false,
+          ended: false,
+          finished: false,
+          blockedReported: false
+        };
+        if (!window.__qAudioUnlockInstalled) {
+          window.__qAudioUnlockInstalled = true;
+          document.addEventListener('pointerdown', function() {
+            if (window.__qAudioCtx && window.__qAudioCtx.state === 'suspended') {
+              window.__qAudioCtx.resume().catch(function() {});
+            }
+          }, true);
+        }
+      })();
+    ''');
+  }
+
+  Future<void> appendStreamChunk({
+    required String traceId,
+    required int segmentIndex,
+    required int chunkIndex,
+    required Uint8List pcm,
+    bool finalChunk = false,
+  }) async {
+    if (_muted || _disposed || traceId.isEmpty || pcm.isEmpty) return;
+    _ensureBridge();
+    _currentTraceId = traceId;
+    _eventPoll ??= Timer.periodic(
+      const Duration(milliseconds: 50),
+      (_) => _readPlaybackEvent(),
+    );
+    final encodedTraceId = jsonEncode(traceId);
+    final encodedPcm = jsonEncode(base64Encode(pcm));
+    _runJavaScript('''
+      (function() {
+        function emit(traceId, state, message) {
+          var bridge = document.getElementById('__qAudioDiv');
+          if (!bridge) return;
+          window.__qAudioState = state;
+          var previous = bridge.textContent;
+          var event = JSON.stringify({state: state, message: message || '', traceId: traceId});
+          bridge.textContent = (previous && previous !== 'null' ? previous : '') + event + '\n';
+        }
+        var traceId = $encodedTraceId;
+        if (!window.__qAudioCtx) return;
+        if (!window.__qAudioStreams) window.__qAudioStreams = {};
+        var stream = window.__qAudioStreams[traceId];
+        if (!stream) {
+          stream = { traceId: traceId, sampleRate: 24000, sources: [], nextTime: 0, started: false, ended: false, finished: false, blockedReported: false };
+          window.__qAudioStreams[traceId] = stream;
+        }
+        var binary = atob($encodedPcm);
+        var samples = Math.floor(binary.length / 2);
+        if (!samples) return;
+        var ctx = window.__qAudioCtx;
+        function schedule() {
+          var buffer = ctx.createBuffer(1, samples, stream.sampleRate || 24000);
+          var channel = buffer.getChannelData(0);
+          for (var i = 0; i < samples; i++) {
+            var low = binary.charCodeAt(i * 2);
+            var high = binary.charCodeAt(i * 2 + 1);
+            var value = low | (high << 8);
+            if (value >= 0x8000) value -= 0x10000;
+            channel[i] = value / 32768;
+          }
+          var source = ctx.createBufferSource();
+          source.buffer = buffer;
+          source.connect(ctx.destination);
+          var when = Math.max(ctx.currentTime + 0.02, stream.nextTime || 0);
+          source.start(when);
+          stream.nextTime = when + buffer.duration;
+          stream.sources.push(source);
+          if (!stream.started) {
+            stream.started = true;
+            emit(traceId, 'started', '');
+          }
+          source.onended = function() {
+            stream.sources = stream.sources.filter(function(item) { return item !== source; });
+            if (stream.ended && stream.sources.length === 0 && !stream.finished) {
+              stream.finished = true;
+              emit(traceId, 'ended', '');
+            }
+          };
+        }
+        if (ctx.state === 'suspended') {
+          ctx.resume().then(schedule).catch(function(error) {
+            if (!stream.blockedReported) {
+              stream.blockedReported = true;
+              emit(traceId, 'blocked', String(error));
+            }
+            schedule();
+          });
+        } else {
+          schedule();
+        }
+      })();
+    ''');
+  }
+
+  Future<void> endStream({
+    required String traceId,
+    String status = 'completed',
+  }) async {
+    if (_disposed || traceId.isEmpty) return;
+    final encodedTraceId = jsonEncode(traceId);
+    _runJavaScript('''
+      (function() {
+        var streams = window.__qAudioStreams || {};
+        var stream = streams[$encodedTraceId];
+        if (!stream) return;
+        stream.ended = true;
+        if (stream.sources.length === 0 && !stream.finished) {
+          stream.finished = true;
+          var bridge = document.getElementById('__qAudioDiv');
+          if (bridge) {
+            var event = JSON.stringify({state: 'ended', message: '', traceId: $encodedTraceId});
+            bridge.textContent = (bridge.textContent && bridge.textContent !== 'null' ? bridge.textContent : '') + event + '\n';
+          }
+        }
+      })();
+    ''');
+    if (status != 'completed' && status != 'interrupted') {
+      await stopWithFade();
+    }
+  }
+
+  Future<void> stopWithFade({int milliseconds = 120}) async {
+    if (_disposed) return;
+    _runJavaScript('''
+      (function() {
+        var streams = window.__qAudioStreams || {};
+        var ctx = window.__qAudioCtx;
+        var until = ctx ? ctx.currentTime + ${milliseconds}/1000 : 0;
+        Object.keys(streams).forEach(function(key) {
+          var stream = streams[key];
+          try {
+            stream.ended = true;
+            stream.finished = true;
+            stream.sources.forEach(function(source) {
+              try { source.stop(until); } catch (e) {}
+            });
+          } catch (e) {}
+        });
+        window.__qAudioStreams = {};
+      })();
+    ''');
+    final traceId = _currentTraceId;
+    _currentTraceId = null;
+    if (traceId != null) {
+      _emit(AudioPlaybackStatus.interrupted, traceId: traceId);
     }
   }
 

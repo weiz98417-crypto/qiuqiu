@@ -1,0 +1,17 @@
+{
+  "version": "2026-12",
+  "id": "contract.streaming-voice-tts-fallback",
+  "suite": "contract",
+  "domain": "streaming-voice",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["streaming", "tts", "fallback"],
+  "summary": "Breeze 首片前失败时保留文字回复、发送 tts_fallback 状态、记录降级原因且不下发任何音频帧。",
+  "config": {"homeTeam": "西班牙", "awayTeam": "德国"},
+  "voiceStreaming": {
+    "scenario": "tts_fallback",
+    "reply": "球进了！这脚传球真的很漂亮。"
+  },
+  "final": {"minimumTraces": 0}
+}

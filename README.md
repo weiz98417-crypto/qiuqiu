@@ -7,7 +7,10 @@
 - **Live2D 虚拟角色** — 3D 渲染的二次元角色，带表情和动作系统
 - **语音对话** — 支持 ASR 语音识别 + LLM 对话生成 + TTS 语音合成，端到端语音交互
 - **足球陪看** — 实时比赛事件理解，自然的中文足球解说和闲聊
-- **话痨调节** — 可调节的对话频率控制，从安静陪伴到喋喋不休
+- **话痨调节** — 三档（quiet / normal / active）跨比赛持久化的对话频率控制，支持语音/文本控制命令
+- **流式语音与口型** — BreezeBlue 分句流式 TTS（24kHz PCM16LE）经 WebSocket 分段下发，服务端生成确定性 20ms 口型时间线驱动 Live2D；失败自动文字兜底
+- **渐进文本修订** — realizer 流式生成逐句校验，`qiuqiu_reply` 以 `streaming/revision/final/fallback` 修订更新字幕
+- **可观测与评测** — 结构化 JSON 日志与密钥脱敏、轻量 span 追踪（JSONL/OTLP JSON 导出）、`/health` 与 `/ready`、版本化 prompt bundle 与模型调用账本
 - **多平台客户端** — Flutter 客户端，支持 Android / iOS / Web
 
 ## 技术架构
@@ -33,11 +36,20 @@ qiuqiu/
 ├── backend/                  # Go 后端服务
 │   ├── cmd/
 │   │   ├── server/           # 主服务入口
+│   │   ├── evals/            # 离线评测 CLI
+│   │   ├── eval-audit/       # 线上 Trace 审计
 │   │   └── latency-test/     # 延迟测试工具
 │   ├── internal/
 │   │   ├── asr/              # 语音识别客户端
-│   │   └── pipeline/         # 对话处理管道 (AI + 事件引擎)
-│   ├── prompts/              # Prompt 模板
+│   │   ├── tts/              # Breeze 流式 TTS 与口型时间线
+│   │   ├── companion/        # 陪看 Agent（流式 realizer/校验/记忆工具）
+│   │   ├── contextasm/       # 受保护上下文块组装与预算裁剪
+│   │   ├── promptbundle/     # 版本化 prompt bundle 校验
+│   │   ├── modelgateway/     # 角色模型路由与调用账本
+│   │   ├── observability/    # 结构化日志脱敏与 span 导出
+│   │   ├── conversation/     # 投递账本、调度与流式播放投递
+│   │   └── relationship/     # 关系状态、话痨策略与持久化
+│   ├── prompts/v1.0/         # 版本化 Prompt Bundle (manifest + realizer_system.txt)
 │   ├── Dockerfile
 │   └── go.mod
 ├── client/                   # Flutter 前端
@@ -76,6 +88,13 @@ cp backend/.env.example .env
 #   - POSTGRES_PASSWORD: 独立的数据库强密码
 #   - MIMO_API_KEY: 对话与语音识别（LLM/ASR）密钥
 #   - BREEZE_API_KEY: BreezeBlue TTS 语音合成密钥（缺失时自动文字兜底）
+#   - BREEZE_TTS_MODEL / BREEZE_TTS_LANGUAGE / BREEZE_TTS_VOICE / BREEZE_MAX_CONCURRENCY（默认 breeze-tts-2 / zh / voc_d7fhsuhdaptx / 2）
+#   - COMPANION_REALIZER_MODEL: realizer 角色模型覆盖（默认沿用 MIMO_MODEL）
+#   - CONTEXT_TARGET_TOKENS / CONTEXT_HARD_TOKENS: 上下文预算（0 使用默认 2500/4000）
+#   - VOICE_STREAMING_ENABLED: 流式 PCM/口型投递开关（新客户端部署后设为 true）
+#   - LOG_LEVEL / LOG_FORMAT: 结构化日志（json 默认，text 可选）
+#   - QIUQIU_TRACE_EXPORTER / QIUQIU_TRACE_FILE: span 导出（stdout/jsonl；默认仅内存记录）
+#   - OTEL_EXPORTER_OTLP_ENDPOINT: 设置后按 OTLP HTTP JSON 导出 span（无需额外 collector 也可运行）
 #   - PENDING_OBSERVATION_COORDINATION: 直播延迟事实协调开关（默认 true）
 #   - FACT_LEDGER_PUBLIC_READS: 事实账本公共读路径开关（默认 true；设为 false 回退旧投影）
 

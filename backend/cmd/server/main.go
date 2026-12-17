@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	log "qiuqiu/internal/observability"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +22,7 @@ import (
 	"qiuqiu/internal/auth"
 	"qiuqiu/internal/companion"
 	"qiuqiu/internal/config"
+	"qiuqiu/internal/contextasm"
 	"qiuqiu/internal/conversation"
 	"qiuqiu/internal/datasource"
 	"qiuqiu/internal/directordraft"
@@ -29,9 +30,9 @@ import (
 	"qiuqiu/internal/interaction"
 	"qiuqiu/internal/llm"
 	"qiuqiu/internal/matchstate"
+	"qiuqiu/internal/modelgateway"
 	"qiuqiu/internal/observation"
 	"qiuqiu/internal/operatorwrite"
-	"qiuqiu/internal/pipeline"
 	"qiuqiu/internal/privacy"
 	"qiuqiu/internal/promptbundle"
 	"qiuqiu/internal/relationship"
@@ -177,21 +178,27 @@ func (resetter demoStateResetter) Reset(matchID string) error {
 
 func main() {
 	_ = godotenv.Load()
+	log.Init("qiuqiu-server")
+	defer func() { _ = log.Shutdown(context.Background()) }()
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		log.Fatal(err)
 	}
 	privacy.SetRetentionDays(cfg.PrivacyRetentionDays)
 
-	// Prompt manager
-	promptMgr := pipeline.NewPromptManager()
-	promptMgr.LoadSystem(readFile("prompts/v1.0/system.txt"))
-
 	// AI clients
 	llmClient := newTextLLMClient(cfg)
+	var textGateway *modelgateway.Gateway
+	if llmClient != nil {
+		textGateway = modelgateway.New(llmClient, cfg.MiMoModel, cfg.CompanionRealizerModel)
+	}
 	ttsClient := configuredSpeechSynthesizer(cfg)
 	asrClient := asr.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-asr")
-	directorDrafts := directordraft.NewService(asrClient, directordraft.NewLLMExtractor(llmClient))
+	var draftExtractor directordraft.TextGenerator
+	if textGateway != nil {
+		draftExtractor = textGateway.Client(modelgateway.RoleDirector)
+	}
+	directorDrafts := directordraft.NewService(asrClient, directordraft.NewLLMExtractor(draftExtractor))
 
 	var sessionStore auth.Store = auth.NewMemoryStore()
 	var sessionStoreCloser func()
@@ -356,8 +363,9 @@ func main() {
 	relationshipResetter, _ := relationshipRepository.(relationship.MatchResetter)
 	observationResetter, _ := observationCoordinator.(observation.MatchResetter)
 	demoResetter = demoStateResetter{traces: demoResetter, relationships: relationshipResetter, observations: observationResetter}
-	if llmClient != nil {
-		realizer := companion.NewLLMReplyRealizer(llmClient)
+	if textGateway != nil {
+		realizer := companion.NewLLMReplyRealizer(textGateway.Client(modelgateway.RoleRealizer)).
+			WithContextPolicy(contextasm.Policy{TargetTokens: cfg.ContextTargetTokens, HardTokens: cfg.ContextHardTokens})
 		if bundle := loadRealizerPromptBundle(); bundle != nil {
 			realizer.WithSystemPrompt(bundle.File("realizer_system"))
 			version, hash, source := bundle.Provenance()
@@ -398,7 +406,7 @@ func main() {
 	mux.HandleFunc("/api/sessions/", handleSessionAPI(sessionManager, cfg))
 	mux.HandleFunc("/api/me/", handlePrivacyAPI(sessionManager, cfg, privacyService))
 	mux.HandleFunc("/api/matches/catalog", handleMatchCatalog(matchStore, cfg))
-	mux.HandleFunc("/api/matches/", handleMatchAPIWithRuntime(matchStore, traceReader, demoResetter, cfg, llmClient, promptMgr, sourceManager, directorDrafts, interactionLedger, operatorWrites))
+	mux.HandleFunc("/api/matches/", handleMatchAPIWithRuntime(matchStore, traceReader, demoResetter, cfg, llmClient, sourceManager, directorDrafts, interactionLedger, operatorWrites))
 	fs := http.StripPrefix("/live2d-assets/", http.FileServer(http.Dir("../client/assets/live2d")))
 	mux.HandleFunc("/live2d-assets/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -455,6 +463,8 @@ func main() {
 
 		connectionCtx, connectionCancel := context.WithCancel(r.Context())
 		defer connectionCancel()
+		connectionCtx, connectionSpan := log.StartSpan(connectionCtx, "ws.connection", "matchId", matchIDStr)
+		defer connectionSpan.End(nil)
 		sessionUserID := identity.Get()
 		if sessionUserID == "" {
 			sessionUserID = "connection:" + strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -643,6 +653,8 @@ func main() {
 			userTurnActive.Store(true)
 			conversationScheduler.SubmitUser(func(replyCtx context.Context, playback conversation.Playback) {
 				defer userTurnActive.Store(false)
+				replyCtx, turnSpan := log.StartSpan(replyCtx, "turn.handle", "matchId", matchIDStr, "userId", userID, "signalId", signalID)
+				defer turnSpan.End(nil)
 				var progressive *progressiveTurnDelivery
 				if cfg.VoiceStreamingEnabled && responseDelivery.CanStreamProgressively() {
 					progressive = newProgressiveTurnDelivery(replyCtx, responseDelivery, userID, matchIDStr, "conversation", "", "")
@@ -709,6 +721,10 @@ func main() {
 					cleanupCancel()
 					return
 				}
+				turnSpan.SetAttribute("traceId", result.Trace.ID)
+				turnSpan.SetAttribute("intent", string(result.Trace.Intent))
+				turnSpan.SetAttribute("reason", result.Trace.Reason)
+				log.Info("turn.completed", "traceId", result.Trace.ID, "matchId", matchIDStr, "userId", userID, "intent", string(result.Trace.Intent), "reason", result.Trace.Reason, "latencyMs", result.Trace.LatencyMS)
 				if result.ASRError != "" {
 					writer.SendJSON(map[string]interface{}{"type": "voice_status", "state": "text_fallback", "reason": result.ASRError})
 				}
@@ -1278,8 +1294,8 @@ func operatorAuditEvents(events, publicEvents []matchstate.MatchEvent) []matchst
 	return events
 }
 
-func handleMatchAPI(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client, promptMgr *pipeline.PromptManager) http.HandlerFunc {
-	return handleMatchAPIWithSources(store, traceReader, demoResetter, cfg, llmClient, promptMgr, nil)
+func handleMatchAPI(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client) http.HandlerFunc {
+	return handleMatchAPIWithSources(store, traceReader, demoResetter, cfg, llmClient, nil)
 }
 
 func handleMatchCatalog(store matchstate.Repository, cfg *config.Config) http.HandlerFunc {
@@ -1310,8 +1326,8 @@ func handleMatchCatalog(store matchstate.Repository, cfg *config.Config) http.Ha
 	}
 }
 
-func handleMatchAPIWithSources(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client, promptMgr *pipeline.PromptManager, sources *datasource.Manager, writeServices ...*operatorwrite.Service) http.HandlerFunc {
-	return handleMatchAPIWithDirectorDraft(store, traceReader, demoResetter, cfg, llmClient, promptMgr, sources, nil, writeServices...)
+func handleMatchAPIWithSources(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client, sources *datasource.Manager, writeServices ...*operatorwrite.Service) http.HandlerFunc {
+	return handleMatchAPIWithDirectorDraft(store, traceReader, demoResetter, cfg, llmClient, sources, nil, writeServices...)
 }
 
 func validateNewMatchConfig(config matchstate.MatchConfig) error {
@@ -1357,8 +1373,8 @@ func mergeMatchConfigRoster(existing, incoming matchstate.MatchConfig) (matchsta
 	return incoming, nil
 }
 
-func handleMatchAPIWithDirectorDraft(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client, promptMgr *pipeline.PromptManager, sources *datasource.Manager, directorDrafts *directordraft.Service, writeServices ...*operatorwrite.Service) http.HandlerFunc {
-	return handleMatchAPIWithRuntime(store, traceReader, demoResetter, cfg, llmClient, promptMgr, sources, directorDrafts, nil, writeServices...)
+func handleMatchAPIWithDirectorDraft(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client, sources *datasource.Manager, directorDrafts *directordraft.Service, writeServices ...*operatorwrite.Service) http.HandlerFunc {
+	return handleMatchAPIWithRuntime(store, traceReader, demoResetter, cfg, llmClient, sources, directorDrafts, nil, writeServices...)
 }
 
 func projectInteractionTraces(ctx context.Context, ledger interaction.Ledger, matchID string) ([]companion.Trace, error) {
@@ -1466,7 +1482,7 @@ func getInteractionTrace(ctx context.Context, ledger interaction.Ledger, matchID
 	return companion.Trace{}, companion.ErrTraceNotFound
 }
 
-func handleMatchAPIWithRuntime(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client, promptMgr *pipeline.PromptManager, sources *datasource.Manager, directorDrafts *directordraft.Service, interactionLedger interaction.Ledger, writeServices ...*operatorwrite.Service) http.HandlerFunc {
+func handleMatchAPIWithRuntime(store matchstate.Repository, traceReader companion.TraceReader, demoResetter companion.DemoResetter, cfg *config.Config, llmClient *llm.Client, sources *datasource.Manager, directorDrafts *directordraft.Service, interactionLedger interaction.Ledger, writeServices ...*operatorwrite.Service) http.HandlerFunc {
 	operatorWrites := selectedOperatorWriteService(writeServices)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !applyCORS(w, r, cfg) {
@@ -2279,7 +2295,7 @@ func handleVoiceSessionWithSignalIDOptions(ctx context.Context, agent *companion
 					voiceMeta.ASRStatus = "ok"
 					voiceMeta.ASRText = result.Text
 					voiceMeta.ASRProvider = asrResult.Provider
-					log.Printf("asr: %q (conf=%.2f)", result.Text, asrResult.Confidence)
+					log.Info("asr.transcribed", "matchId", matchID, "userId", userID, "provider", asrResult.Provider, "confidence", asrResult.Confidence)
 				} else {
 					result.ASRError = "empty voice input"
 					voiceMeta.ASRStatus = "failed"
@@ -2644,21 +2660,6 @@ func terminalPlaybackState(state string) bool {
 	}
 }
 
-func generateProactiveText(ctx context.Context, llmClient *llm.Client, promptMgr *pipeline.PromptManager, ev matchstate.MatchEvent, snapshot matchstate.Snapshot) string {
-	if llmClient == nil || promptMgr == nil {
-		return fallbackProactiveText(ev)
-	}
-	genCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	messages := pipeline.BuildProactiveEventMessages(promptMgr.System(), ev, snapshot)
-	result, err := llmClient.GenerateWithMessages(genCtx, messages, 0.8)
-	if err != nil {
-		log.Printf("proactive event reply error: %v", err)
-		return fallbackProactiveText(ev)
-	}
-	return strings.TrimSpace(result.Text)
-}
-
 func newTextLLMClient(cfg *config.Config) *llm.Client {
 	if cfg == nil || strings.TrimSpace(cfg.MiMoAPIKey) == "" {
 		return nil
@@ -2866,14 +2867,6 @@ func hasEventTag(event matchstate.MatchEvent, tag string) bool {
 		}
 	}
 	return false
-}
-
-func readFile(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return string(data)
 }
 
 func str(m map[string]interface{}, key string) string {

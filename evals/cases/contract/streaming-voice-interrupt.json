@@ -1,0 +1,17 @@
+{
+  "version": "2026-12",
+  "id": "contract.streaming-voice-interrupt",
+  "suite": "contract",
+  "domain": "streaming-voice",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["streaming", "tts", "interrupt"],
+  "summary": "播放中打断取消投递上下文时停止后续分片、不发送 voice_stream_end 并将投递账本置为 interrupted。",
+  "config": {"homeTeam": "西班牙", "awayTeam": "德国"},
+  "voiceStreaming": {
+    "scenario": "interrupted",
+    "reply": "球进了！这脚传球真的很漂亮，完全把防线拉开了。"
+  },
+  "final": {"minimumTraces": 0}
+}

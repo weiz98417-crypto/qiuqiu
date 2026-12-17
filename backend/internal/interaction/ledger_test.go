@@ -12,7 +12,7 @@ import (
 
 func TestMemoryLedgerListReturnsLatestLimitInChronologicalOrder(t *testing.T) {
 	ledger := NewMemoryLedger()
-	now := time.Date(2026, 9, 8, 10, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	for index := 1; index <= 4; index++ {
 		event := Event{
 			ID: "event-" + strconv.Itoa(index), Kind: KindSignal, UserID: "u1", MatchID: "m1",

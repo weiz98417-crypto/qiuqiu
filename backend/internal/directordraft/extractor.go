@@ -10,11 +10,15 @@ import (
 	"qiuqiu/internal/matchstate"
 )
 
-type LLMExtractor struct {
-	client *llm.Client
+type TextGenerator interface {
+	GenerateWithMessagesLimit(ctx context.Context, messages []llm.Message, temperature float64, maxTokens int) (*llm.GenerateResult, error)
 }
 
-func NewLLMExtractor(client *llm.Client) *LLMExtractor {
+type LLMExtractor struct {
+	client TextGenerator
+}
+
+func NewLLMExtractor(client TextGenerator) *LLMExtractor {
 	return &LLMExtractor{client: client}
 }
 

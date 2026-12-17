@@ -3,14 +3,14 @@
 ## 1. 偏好模型与持久化
 
 - [x] 1.1 在 `backend/internal/relationship/types.go` 的 `RelationshipPreferences` 增加 `Talkativeness` 字段，在 `policy.go` 归一化中把空值设为 `normal`，并加校验辅助函数只接受 `quiet|normal|active`；验证：新增单元测试覆盖默认值、合法三档、非法值保持当前值，`go test ./internal/relationship` 通过。
-- [ ] 1.2 为 Director 增加偏好更新入口（幂等 Signal 或方法）并走现有 CAS/仓储保存；验证：内存仓储测试与 PostgreSQL 集成测试（设置 DATABASE_URL 时）证明同用户跨比赛、重连、重启后仍读取到该档位。
-- [ ] 1.3 确认隐私导出/删除覆盖关系偏好；验证：补充 `privacy` 集成测试断言导出 JSON 含 `talkativeness`、删除后关系偏好不保留旧值。
+- [x] 1.2 为 Director 增加偏好更新入口（幂等 Signal 或方法）并走现有 CAS/仓储保存；验证：内存仓储测试与 PostgreSQL 集成测试（设置 DATABASE_URL 时）证明同用户跨比赛、重连、重启后仍读取到该档位。
+- [x] 1.3 确认隐私导出/删除覆盖关系偏好；验证：补充 `privacy` 集成测试断言导出 JSON 含 `talkativeness`、删除后关系偏好不保留旧值。
 
 ## 2. 主动与自动发言调制
 
 - [x] 2.1 在 `relationship/policy.go` 实现档位策略：`quiet` 非关键自动事件返回 `ActSilence` 并记录 `talkativeness_quiet`；`normal` 与现有行为等价；`active` 有效冷却为 `max(8s, base/2)`；保持用户边界、修复、安静请求、事实刷新限制不变；验证：表驱动单测覆盖三档、冷却边界（90s→45s、0/负数回落默认值、低于 8s 取 8s）及关键事件不受影响。
 - [x] 2.2 在 `relationship.MatchSignal`、`companion.MatchEventRequest`、`main.go` 事件分发链路传入 `Manual` 标记（来自 `proactive=manual` 标签），确保 `quiet` 不吞手动台词，导播 `paused` 与事件白名单仍优先；验证：现有 `evals/cases/regression/manual-proactive-line.json` 通过，新增安静档位下手动台词保留测试与 `active` 无法越过 `paused`/白名单的测试。
-- [ ] 2.3 让 `Trace`/`RelationshipDecision` 暴露生效档位及静音/调制原因码，并在导播 Trace 查看器展示；验证：Go 测试断言 Trace 字段，浏览器/手工走查可在球球日志看到原因。
+- [x] 2.3 让 `Trace`/`RelationshipDecision` 暴露生效档位及静音/调制原因码，并在导播 Trace 查看器展示；验证：Go 测试断言 Trace 字段，浏览器/手工走查可在球球日志看到原因。
 
 ## 3. 控制命令与 WebSocket 协议
 
@@ -27,5 +27,5 @@
 ## 5. 文档、评测与集成验收
 
 - [x] 5.1 更新 `README.md` 的话痨调节章节为实际三档语义与语音控制说明，删除 0–10 级过期描述；在 `docs/evals/README.md` 补充档位相关评测口径；验证：文档描述与新增测试场景逐条对应。
-- [ ] 5.2 新增少量离线/回归用例覆盖：`quiet` 普通事件沉默、`quiet` 关键事件仍播、`active` 冷却缩短、语音“少说点/多说说”、旧字段兼容；验证：`go run ./cmd/evals -suite all` 全通过且新用例在报告中。
-- [ ] 5.3 运行集成验证：`cd backend && go test ./...`、`node scripts/evals/run.mjs --tier offline`（环境允许时加跑 PR 级浏览器回归），确认所有既有 13 个离线用例与新增用例通过、无回归。
+- [x] 5.2 新增少量离线/回归用例覆盖：`quiet` 普通事件沉默、`quiet` 关键事件仍播、`active` 冷却缩短、语音“少说点/多说说”、旧字段兼容；验证：`go run ./cmd/evals -suite all` 全通过且新用例在报告中。
+- [x] 5.3 运行集成验证：`cd backend && go test ./...`、`node scripts/evals/run.mjs --tier offline`（环境允许时加跑 PR 级浏览器回归），确认所有既有 13 个离线用例与新增用例通过、无回归。

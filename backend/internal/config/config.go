@@ -33,6 +33,9 @@ type Config struct {
 	BreezeMaxConcurrency           int
 	VoiceStreamingEnabled          bool
 	CompanionRealizerTimeoutMS     int
+	CompanionRealizerModel         string
+	ContextTargetTokens            int
+	ContextHardTokens              int
 	APISportsAPIKey                string
 	APISportsBaseURL               string
 	PrivacyRetentionDays           int
@@ -75,6 +78,9 @@ func Load() *Config {
 		BreezeMaxConcurrency:           getEnvInt("BREEZE_MAX_CONCURRENCY", 2),
 		VoiceStreamingEnabled:          getEnvBool("VOICE_STREAMING_ENABLED", false),
 		CompanionRealizerTimeoutMS:     getEnvInt("COMPANION_REALIZER_TIMEOUT_MS", 5000),
+		CompanionRealizerModel:         strings.TrimSpace(os.Getenv("COMPANION_REALIZER_MODEL")),
+		ContextTargetTokens:            getEnvInt("CONTEXT_TARGET_TOKENS", 0),
+		ContextHardTokens:              getEnvInt("CONTEXT_HARD_TOKENS", 0),
 		APISportsAPIKey:                strings.TrimSpace(os.Getenv("APISPORTS_API_KEY")),
 		APISportsBaseURL:               getEnv("APISPORTS_BASE_URL", "https://v3.football.api-sports.io"),
 		PrivacyRetentionDays:           getEnvInt("PRIVACY_RETENTION_DAYS", 30),

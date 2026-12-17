@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"qiuqiu/internal/companion"
+	"qiuqiu/internal/observability"
 	"qiuqiu/internal/relationship"
 )
 
@@ -164,7 +165,11 @@ func (service *ResponseDeliveryService) Deliver(ctx context.Context, request Res
 	if service.synthesizer != nil {
 		result.Provider = "breeze"
 	}
+	ctx, span := observability.StartSpan(ctx, "delivery.reply", "traceId", request.Trace.ID, "deliveryKey", request.DeliveryKey, "source", request.Source)
 	defer func() {
+		span.SetAttribute("audioDelivered", result.AudioDelivered)
+		span.SetAttribute("fallbackReason", result.FallbackReason)
+		span.End(err)
 		if service.resultObserver != nil {
 			service.resultObserver(request, result)
 		}

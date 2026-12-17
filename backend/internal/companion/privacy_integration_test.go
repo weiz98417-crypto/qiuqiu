@@ -2,8 +2,10 @@ package companion
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -209,5 +211,63 @@ func TestPostgresDeletionWaitsForInFlightUserWriteAndRemovesIt(t *testing.T) {
 		Output:  "must be rejected",
 	}); !errors.Is(err, privacy.ErrDataDeleted) {
 		t.Fatalf("late trace write error = %v", err)
+	}
+}
+
+func TestPostgresPrivacyExportAndDeletionCoverTalkativenessPreference(t *testing.T) {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	migrations, err := matchstate.OpenPostgresStore(ctx, databaseURL, "../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrations.Close()
+	privacyStore, err := privacy.OpenPostgresStore(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer privacyStore.Close()
+	repository, err := relationship.OpenPostgresRepository(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	userID := "privacy-talk-" + suffix
+	matchID := "privacy-talk-match-" + suffix
+	if _, err := relationship.NewDirector(repository).SetTalkativeness(ctx, "privacy-talk-pref-"+suffix, userID, matchID, "set", relationship.TalkativenessQuiet, time.Now().UTC()); err != nil {
+		t.Fatalf("SetTalkativeness: %v", err)
+	}
+	exported, err := privacyStore.Export(ctx, userID)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	foundTalkativeness := false
+	for _, row := range exported.RelationshipStates {
+		if encoded, err := json.Marshal(row); err == nil && strings.Contains(string(encoded), `"talkativeness":"quiet"`) {
+			foundTalkativeness = true
+		}
+	}
+	if !foundTalkativeness {
+		t.Fatalf("exported relationship states missing talkativeness: %+v", exported.RelationshipStates)
+	}
+	if _, err := privacyStore.RequestDeletion(ctx, userID, "test"); err != nil {
+		t.Fatalf("RequestDeletion: %v", err)
+	}
+	if err := privacyStore.ProcessDeletion(ctx, userID); err != nil {
+		t.Fatalf("ProcessDeletion: %v", err)
+	}
+	if _, err := repository.Load(ctx, userID, matchID); err != nil && !errors.Is(err, privacy.ErrDataDeleted) {
+		t.Fatalf("load after deletion error = %v, want deleted or empty", err)
+	} else if err == nil {
+		loaded, loadErr := repository.Load(ctx, userID, matchID)
+		if loadErr == nil && loaded.Relationship.Preferences.Talkativeness == relationship.TalkativenessQuiet {
+			t.Fatalf("talkativeness preference survived deletion: %+v", loaded.Relationship.Preferences)
+		}
 	}
 }

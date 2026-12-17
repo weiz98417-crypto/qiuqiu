@@ -6,6 +6,11 @@ import { redactObject } from './redact.mjs';
 const argv = process.argv.slice(2);
 const args = new Set(argv);
 const tier = valueAfter('--tier') || 'pr';
+const allowedTiers = new Set(['offline', 'pr', 'nightly', 'release']);
+if (!allowedTiers.has(tier)) {
+  console.error(`unsupported eval tier "${tier}"; expected offline, pr, nightly, or release`);
+  process.exit(1);
+}
 const skipBrowser = args.has('--skip-browser');
 const realRequested = process.env.QIUQIU_EVAL_REAL_PROVIDER === '1';
 const realConfirmed = args.has('--confirm-real') || process.env.QIUQIU_EVAL_REAL_CONFIRM === '1';
@@ -26,11 +31,12 @@ const realPlan = {
   ...realCaps,
 };
 
-if (tier === 'release' && realEnabled) {
+const realProvider = (tier === 'release' || tier === 'nightly') && realEnabled;
+if (realProvider) {
   await loadKeyFromProjectEnv('MIMO_API_KEY');
+  await loadKeyFromProjectEnv('BREEZE_API_KEY');
   validateRealPlan();
 }
-const realProvider = tier === 'release' && realEnabled;
 
 const evalEnvironment = realProvider
   ? { ...process.env }
@@ -44,12 +50,26 @@ const evalEnvironment = realProvider
     };
 
 await writePlanArtifact();
-await runCommand(process.execPath, ['--test', join('scripts', 'evals', 'redact.test.mjs')], { cwd: repoRoot, env: evalEnvironment });
+await runCommand(process.execPath, ['--test', join('scripts', 'evals', 'redact.test.mjs'), join('scripts', 'evals', 'breeze-smoke.test.mjs')], { cwd: repoRoot, env: evalEnvironment });
 
 const gateMode = tier === 'release' ? 'full' : 'executable';
-await runCommand('go', ['test', './...'], { cwd: backendDir, env: evalEnvironment });
+if (tier !== 'offline') {
+  await runCommand('go', ['test', './...'], { cwd: backendDir, env: evalEnvironment });
+}
 await runCommand('go', ['run', './cmd/evals', '-suite', 'all', '-gate', gateMode, '-out', '../artifacts/evals/offline.json'], { cwd: backendDir, env: evalEnvironment });
 await runCommand('node', [join('scripts', 'voice-ui-smoke.mjs')], { cwd: repoRoot, env: evalEnvironment });
+
+if (tier !== 'offline' && process.env.DATABASE_URL) {
+  await runCommand('go', ['test', './internal/matchstate', './internal/companion', './internal/relationship', './internal/privacy', './internal/operatorwrite', './internal/interaction', './internal/conversation', '-run', 'Postgres', '-count=1'], { cwd: backendDir, env: evalEnvironment });
+} else if (tier !== 'offline') {
+  await writeJSONArtifact('postgres-status.json', {
+    tier,
+    status: 'blocked',
+    reason: 'DATABASE_URL not set; PostgreSQL integration recovery/idempotency tests skipped',
+    recordedAt: new Date().toISOString(),
+  });
+  console.log('evals: PostgreSQL integration subset blocked (DATABASE_URL not set; recorded in artifacts/evals/postgres-status.json)');
+}
 
 if (tier !== 'offline') {
   await runCommand('node', [join('scripts', 'evals', 'session-isolation-e2e.mjs')], { cwd: repoRoot, env: evalEnvironment });
@@ -84,24 +104,17 @@ if (tier !== 'offline') {
   }
 }
 
-if (tier === 'release') {
-  if (realEnabled) {
-    await runCommand('node', [join('scripts', 'mimo-voice-smoke.mjs')], {
-      cwd: repoRoot,
-      env: { ...evalEnvironment, QIUQIU_EVAL_ARTIFACT_DIR: join(repoRoot, 'artifacts', 'evals') },
-    });
-  } else {
-    console.log('release evals: real-provider smoke skipped (set QIUQIU_EVAL_REAL_PROVIDER=1 and pass --confirm-real to enable)');
-  }
+if (realProvider) {
+  await runCommand('node', [join('scripts', 'evals', 'breeze-voice-smoke.mjs'), '--confirm-real'], {
+    cwd: repoRoot,
+    env: { ...evalEnvironment, QIUQIU_EVAL_ARTIFACT_DIR: join(repoRoot, 'artifacts', 'evals') },
+  });
+} else if (tier === 'release' || tier === 'nightly') {
+  console.log(`${tier} evals: real-provider smoke skipped (set QIUQIU_EVAL_REAL_PROVIDER=1 and pass --confirm-real to enable)`);
 }
 
 if (tier === 'nightly') {
   await runCommand('go', ['test', './internal/companion', '-run', '^$', '-bench', '^BenchmarkEvalCompanionRecentEventAnswer$', '-benchmem', '-count=3'], { cwd: backendDir, env: evalEnvironment });
-  if (process.env.DATABASE_URL) {
-    await runCommand('go', ['test', './internal/matchstate', './internal/companion', './internal/relationship', './internal/privacy', './internal/operatorwrite', '-run', 'Postgres', '-count=1'], { cwd: backendDir, env: evalEnvironment });
-  } else {
-    console.log('nightly evals: PostgreSQL integration blocked (DATABASE_URL not set)');
-  }
 }
 
 function validateRealPlan() {
@@ -110,13 +123,18 @@ function validateRealPlan() {
   if (realPlan.maxCases < realPlan.plannedCases || realPlan.maxTrials < realPlan.plannedTrials) {
     throw new Error(`real-provider eval plan exceeds configured caps: ${JSON.stringify(realPlan)}`);
   }
-  if (!process.env.MIMO_API_KEY) throw new Error('real-provider evals require MIMO_API_KEY');
+  if (!process.env.MIMO_API_KEY && !process.env.BREEZE_API_KEY) throw new Error('real-provider evals require MIMO_API_KEY or BREEZE_API_KEY');
 }
 
 async function writePlanArtifact() {
+  await writeJSONArtifact('real-plan.json', realPlan);
+}
+
+async function writeJSONArtifact(name, payload) {
   const directory = join(repoRoot, 'artifacts', 'evals');
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, 'real-plan.json'), `${JSON.stringify(redactObject(realPlan), null, 2)}\n`);
+  await writeFile(join(directory, name), `${JSON.stringify(redactObject(payload), null, 2)}
+`);
 }
 
 function positiveInt(value, fallback) {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,6 +45,119 @@ class Live2dViewState extends State<Live2dView> {
   Timer? _readyPoll;
   Timer? _webReadyTimeout;
   int _pollCount = 0;
+  Map<String, dynamic>? _pendingLipsyncTimeline;
+  int? _pendingLipsyncSegment;
+  bool _lipsyncActive = false;
+  bool _lipsyncPaused = false;
+
+  void setLipsyncTimeline({
+    required String traceId,
+    required String deliveryKey,
+    required int segmentIndex,
+    required Map<String, dynamic> timeline,
+  }) {
+    final payload = <String, dynamic>{
+      'traceId': traceId,
+      'deliveryKey': deliveryKey,
+      'segmentIndex': segmentIndex,
+      'frameMs': timeline['frameMs'] ?? 20,
+      'frames': timeline['frames'] ?? const <int>[],
+      'durationMs': timeline['durationMs'] ?? 0,
+    };
+    _pendingLipsyncTimeline = payload;
+    _pendingLipsyncSegment = segmentIndex;
+    _lipsyncActive = false;
+    _lipsyncPaused = false;
+    if (kIsWeb) {
+      live2d_bridge.sendLipsyncTimeline(
+        traceId: traceId,
+        deliveryKey: deliveryKey,
+        segmentIndex: segmentIndex,
+        timeline: payload,
+      );
+      return;
+    }
+    if (_modelReady && _controller != null) {
+      evaluateJS('setLipsyncTimeline(${jsonEncode(payload)})');
+    }
+  }
+
+  void startLipsync({int? segmentIndex, int clockOffsetMs = 0}) {
+    final target = segmentIndex ?? _pendingLipsyncSegment ?? 0;
+    _lipsyncActive = true;
+    _lipsyncPaused = false;
+    if (kIsWeb) {
+      live2d_bridge.sendLipsyncStart(
+        segmentIndex: target,
+        clockOffsetMs: clockOffsetMs,
+      );
+      return;
+    }
+    if (_modelReady && _controller != null) {
+      evaluateJS('startLipsync($target, $clockOffsetMs)');
+    }
+  }
+
+  void pauseLipsync() {
+    _lipsyncPaused = true;
+    if (kIsWeb) {
+      live2d_bridge.sendLipsyncPause();
+      return;
+    }
+    if (_modelReady && _controller != null) {
+      evaluateJS('pauseLipsync()');
+    }
+  }
+
+  void resumeLipsync({int clockOffsetMs = 0}) {
+    _lipsyncPaused = false;
+    _lipsyncActive = true;
+    if (kIsWeb) {
+      live2d_bridge.sendLipsyncResume(clockOffsetMs: clockOffsetMs);
+      return;
+    }
+    if (_modelReady && _controller != null) {
+      evaluateJS('resumeLipsync($clockOffsetMs)');
+    }
+  }
+
+  void stopLipsync() {
+    _pendingLipsyncTimeline = null;
+    _pendingLipsyncSegment = null;
+    _lipsyncActive = false;
+    _lipsyncPaused = false;
+    if (kIsWeb) {
+      live2d_bridge.sendLipsyncStop();
+      return;
+    }
+    if (_modelReady && _controller != null) {
+      evaluateJS('stopLipsync()');
+    }
+  }
+
+  void _replayLipsync() {
+    final timeline = _pendingLipsyncTimeline;
+    if (timeline == null) return;
+    if (kIsWeb) {
+      live2d_bridge.sendLipsyncTimeline(
+        traceId: timeline['traceId']?.toString() ?? '',
+        deliveryKey: timeline['deliveryKey']?.toString() ?? '',
+        segmentIndex: _pendingLipsyncSegment ?? 0,
+        timeline: timeline,
+      );
+      if (_lipsyncActive) {
+        live2d_bridge.sendLipsyncStart(
+          segmentIndex: _pendingLipsyncSegment ?? 0,
+          clockOffsetMs: 0,
+        );
+      }
+      return;
+    }
+    evaluateJS('setLipsyncTimeline(${jsonEncode(timeline)})');
+    if (_lipsyncActive) {
+      evaluateJS('startLipsync(${_pendingLipsyncSegment ?? 0}, 0)');
+    }
+  }
 
   WebUri get _webLive2dUrl {
     const configured = String.fromEnvironment('QIUQIU_LIVE2D_URL');
@@ -128,6 +242,7 @@ class Live2dViewState extends State<Live2dView> {
         speaking: widget.isSpeaking,
         motion: widget.motion,
       );
+      _replayLipsync();
       return;
     }
     final controller = _controller;
@@ -139,6 +254,7 @@ class Live2dViewState extends State<Live2dView> {
     if (widget.motion != null) {
       controller.evaluateJavascript(source: "playMotion('${widget.motion}')");
     }
+    _replayLipsync();
   }
 
   void _retry() {
@@ -367,22 +483,89 @@ function playMotion(name) {
     if (m) try { model.motion(m[0], m[1], 3); } catch(e) {}
 }
 
+var lipsyncState = null;
+
+function setMouthValue(value) {
+    mouthValue = Math.max(0, Math.min(1, Number(value) || 0));
+    if (!model) return;
+    try { model.internalModel.coreModel.setParameterValueById('ParamJawOpen', mouthValue); } catch(e) {}
+    try { model.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', mouthValue); } catch(e) {}
+    try { model.internalModel.coreModel.setParameterValueById('ParamMouthForm', mouthValue > 0.05 ? 0.35 : 0); } catch(e) {}
+}
+
+function setLipsyncTimeline(payload) {
+    if (!payload || !Array.isArray(payload.frames) || !payload.frames.length) {
+        lipsyncState = null;
+        setMouthValue(0);
+        return;
+    }
+    lipsyncState = {
+        traceId: payload.traceId || '',
+        deliveryKey: payload.deliveryKey || '',
+        segmentIndex: Number(payload.segmentIndex) || 0,
+        frameMs: Math.max(10, Number(payload.frameMs) || 20),
+        frames: payload.frames.slice(),
+        startedAt: 0,
+        pausedAt: 0,
+        paused: false,
+        active: false
+    };
+}
+
+function startLipsync(segmentIndex, clockOffsetMs) {
+    if (!lipsyncState) return;
+    if (segmentIndex !== undefined && segmentIndex !== null && Number(segmentIndex) !== lipsyncState.segmentIndex) return;
+    lipsyncState.active = true;
+    lipsyncState.paused = false;
+    lipsyncState.startedAt = performance.now() - Math.max(0, Number(clockOffsetMs) || 0);
+}
+
+function pauseLipsync() {
+    if (!lipsyncState || !lipsyncState.active || lipsyncState.paused) return;
+    lipsyncState.paused = true;
+    lipsyncState.pausedAt = performance.now();
+}
+
+function resumeLipsync(clockOffsetMs) {
+    if (!lipsyncState || !lipsyncState.paused) return;
+    lipsyncState.startedAt = performance.now() - Math.max(0, Number(clockOffsetMs) || 0);
+    lipsyncState.paused = false;
+}
+
+function stopLipsync() {
+    lipsyncState = null;
+    setMouthValue(0);
+}
+
 function setSpeaking(v) {
     speaking = v;
-    if (!v) mouthValue = 0;
+    if (v) {
+        document.body.dataset.speaking = 'true';
+    } else {
+        lipsyncState = null;
+        setMouthValue(0);
+    }
 }
 
 setInterval(function() {
     if (!model) return;
-    if (speaking) {
-        mouthValue = 0.25 + Math.random() * 0.75;
-    } else {
-        mouthValue += (0 - mouthValue) * 0.25;
+    var target = 0;
+    if (lipsyncState && lipsyncState.active && !lipsyncState.paused) {
+        var elapsed = performance.now() - lipsyncState.startedAt;
+        var frameIndex = Math.floor(elapsed / lipsyncState.frameMs);
+        if (frameIndex >= 0 && frameIndex < lipsyncState.frames.length) {
+            target = Math.max(0, Math.min(100, Number(lipsyncState.frames[frameIndex]) || 0)) / 100;
+        }
     }
-    try {
-        model.internalModel.coreModel.setParameterValueById('ParamJawOpen', mouthValue);
-    } catch(e) {}
-}, 50);
+    mouthValue += (target - mouthValue) * 0.45;
+    setMouthValue(mouthValue);
+}, 20);
+
+window.setLipsyncTimeline = setLipsyncTimeline;
+window.startLipsync = startLipsync;
+window.pauseLipsync = pauseLipsync;
+window.resumeLipsync = resumeLipsync;
+window.stopLipsync = stopLipsync;
 
 loadModel();
 </script>
