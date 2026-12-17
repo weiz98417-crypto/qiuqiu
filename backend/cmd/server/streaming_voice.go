@@ -10,6 +10,14 @@ import (
 	"qiuqiu/internal/tts"
 )
 
+const (
+	// 24kHz mono PCM16LE is 48,000 bytes per second. Capping each emitted
+	// WebSocket audio chunk at one second keeps frames/lipsync payloads bounded
+	// while preserving stream continuity.
+	maxStreamAudioChunkBytes = 48000
+	pcmBytesPerSecond        = tts.StreamSampleRate * 2
+)
+
 type streamingSpeechSynthesizer interface {
 	SynthesizeStream(ctx context.Context, text, voiceID string) (<-chan tts.StreamChunk, error)
 }
@@ -81,7 +89,9 @@ func (adapter responseSpeechSynthesizer) StreamResponse(ctx context.Context, tex
 				return
 			}
 			chunkIndex := 0
+			segmentOffsetBytes := 0
 			var pending *conversation.SynthesizedSpeechChunk
+			var mergedWords []tts.WordTimestamp
 			for chunk := range stream {
 				if chunk.Err != "" {
 					buffer.push(conversation.SynthesizedSpeechChunk{SegmentIndex: index, Err: chunk.Err})
@@ -90,26 +100,40 @@ func (adapter responseSpeechSynthesizer) StreamResponse(ctx context.Context, tex
 				if chunk.Done {
 					break
 				}
+				if len(chunk.WordTimestamps) > 0 {
+					mergedWords = tts.MergeWordTimestamps(mergedWords, chunk.WordTimestamps)
+				}
 				if len(chunk.Audio) == 0 {
 					continue
 				}
-				timeline := tts.BuildLipsyncTimeline(chunk.Audio, segmentText, chunk.WordTimestamps)
-				current := &conversation.SynthesizedSpeechChunk{
-					SegmentIndex: index,
-					ChunkIndex:   chunkIndex,
-					Audio:        chunk.Audio,
-					Lipsync: &conversation.SpeechTimeline{
-						FrameMS:    timeline.FrameMS,
-						Frames:     timeline.Frames,
-						DurationMS: timeline.DurationMs,
-					},
+				for offset := 0; offset < len(chunk.Audio); offset += maxStreamAudioChunkBytes {
+					end := offset + maxStreamAudioChunkBytes
+					if end > len(chunk.Audio) {
+						end = len(chunk.Audio)
+					}
+					audio := chunk.Audio[offset:end]
+					startMs := segmentOffsetBytes * 1000 / pcmBytesPerSecond
+					words := sliceWordTimestamps(mergedWords, float64(segmentOffsetBytes)/pcmBytesPerSecond, float64(len(audio))/pcmBytesPerSecond)
+					timeline := tts.BuildLipsyncTimeline(audio, segmentText, words)
+					current := &conversation.SynthesizedSpeechChunk{
+						SegmentIndex: index,
+						ChunkIndex:   chunkIndex,
+						StartMs:      startMs,
+						Audio:        audio,
+						Lipsync: &conversation.SpeechTimeline{
+							FrameMS:    timeline.FrameMS,
+							Frames:     timeline.Frames,
+							DurationMS: timeline.DurationMs,
+						},
+					}
+					segmentOffsetBytes += len(audio)
+					chunkIndex++
+					if pending != nil {
+						pending.FinalChunk = false
+						buffer.push(*pending)
+					}
+					pending = current
 				}
-				chunkIndex++
-				if pending != nil {
-					pending.FinalChunk = false
-					buffer.push(*pending)
-				}
-				pending = current
 			}
 			if pending != nil {
 				pending.FinalChunk = true
@@ -156,4 +180,33 @@ func (adapter responseSpeechSynthesizer) StreamResponse(ctx context.Context, tex
 		workers.Wait()
 	}()
 	return out, nil
+}
+
+// sliceWordTimestamps keeps the words overlapping [offsetSec, offsetSec+durationSec)
+// and rebases them to the chunk start so each chunk's timeline stays bounded.
+func sliceWordTimestamps(words []tts.WordTimestamp, offsetSec, durationSec float64) []tts.WordTimestamp {
+	if len(words) == 0 {
+		return nil
+	}
+	endSec := offsetSec + durationSec
+	out := make([]tts.WordTimestamp, 0, len(words))
+	for _, word := range words {
+		if word.End <= offsetSec || word.Start >= endSec {
+			continue
+		}
+		rebased := word
+		rebased.Start = word.Start - offsetSec
+		rebased.End = word.End - offsetSec
+		if rebased.Start < 0 {
+			rebased.Start = 0
+		}
+		if rebased.End > durationSec {
+			rebased.End = durationSec
+		}
+		if rebased.End <= rebased.Start {
+			continue
+		}
+		out = append(out, rebased)
+	}
+	return out
 }

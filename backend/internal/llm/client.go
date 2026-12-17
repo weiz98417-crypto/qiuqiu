@@ -100,26 +100,59 @@ var TestEvents = []string{
 
 // StreamChunk is a token from streaming LLM output.
 type StreamChunk struct {
-	Text   string
-	Done   bool
-	Tokens int
+	Text             string
+	Done             bool
+	Err              string
+	Tokens           int
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
 }
 
 // StreamWithMessages sends messages and returns a channel of streaming tokens.
+// Failures are delivered as a chunk with Err set, followed by channel close.
 func (c *Client) StreamWithMessages(ctx context.Context, messages []Message, temperature float64) <-chan StreamChunk {
+	return c.streamWithMessages(ctx, messages, temperature, 80)
+}
+
+func (c *Client) streamWithMessages(ctx context.Context, messages []Message, temperature float64, maxTokens int) <-chan StreamChunk {
 	ch := make(chan StreamChunk, 16)
 	go func() {
 		defer close(ch)
-		if c == nil || c.breaker.Allow(time.Now().UTC()) != nil {
+		emit := func(chunk StreamChunk) bool {
+			if chunk.Err != "" || chunk.Done {
+				ch <- chunk
+				return true
+			}
+			select {
+			case ch <- chunk:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+		if c == nil {
+			emit(StreamChunk{Err: "llm client is not configured"})
 			return
+		}
+		if err := c.breaker.Allow(time.Now().UTC()); err != nil {
+			emit(StreamChunk{Err: "llm unavailable: " + err.Error()})
+			return
+		}
+		if maxTokens <= 0 {
+			maxTokens = 80
 		}
 		req := ChatRequest{
 			Model: c.model, Messages: messages,
-			MaxTokens: 80, Temperature: temperature, Stream: true,
+			MaxTokens: maxTokens, Temperature: temperature, Stream: true,
 			Thinking: Thinking{Type: "disabled"},
 		}
 		body, _ := json.Marshal(req)
-		httpReq, _ := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/chat/completions", bytes.NewReader(body))
+		httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/chat/completions", bytes.NewReader(body))
+		if err != nil {
+			emit(StreamChunk{Err: "llm request: " + err.Error()})
+			return
+		}
 		c.setAuthHeaders(httpReq)
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "text/event-stream")
@@ -127,24 +160,39 @@ func (c *Client) StreamWithMessages(ctx context.Context, messages []Message, tem
 		resp, err := c.httpClient.Do(httpReq)
 		if err != nil {
 			c.breaker.Failure(time.Now().UTC())
+			if ctx.Err() != nil {
+				emit(StreamChunk{Err: ctx.Err().Error()})
+			} else {
+				emit(StreamChunk{Err: "llm stream request: " + err.Error()})
+			}
 			return
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			c.breaker.Failure(time.Now().UTC())
+			data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			emit(StreamChunk{Err: fmt.Sprintf("llm stream status %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))})
 			return
 		}
 
+		var usage Usage
 		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") {
+			line := strings.TrimSpace(scanner.Text())
+			if !strings.HasPrefix(line, "data:") {
 				continue
 			}
-			data := strings.TrimPrefix(line, "data: ")
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" {
+				continue
+			}
 			if data == "[DONE]" {
 				c.breaker.Success()
-				ch <- StreamChunk{Done: true}
+				emit(StreamChunk{
+					Done: true, Tokens: usage.TotalTokens,
+					PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens,
+				})
 				return
 			}
 			var sse struct {
@@ -153,12 +201,35 @@ func (c *Client) StreamWithMessages(ctx context.Context, messages []Message, tem
 						Content string `json:"content"`
 					} `json:"delta"`
 				} `json:"choices"`
+				Usage *Usage `json:"usage"`
 			}
-			if json.Unmarshal([]byte(data), &sse) == nil && len(sse.Choices) > 0 {
-				ch <- StreamChunk{Text: sse.Choices[0].Delta.Content}
+			if json.Unmarshal([]byte(data), &sse) != nil {
+				continue
+			}
+			if sse.Usage != nil {
+				usage = *sse.Usage
+			}
+			if len(sse.Choices) > 0 && sse.Choices[0].Delta.Content != "" {
+				if !emit(StreamChunk{Text: sse.Choices[0].Delta.Content}) {
+					return
+				}
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			c.breaker.Failure(time.Now().UTC())
+			if ctx.Err() != nil {
+				emit(StreamChunk{Err: ctx.Err().Error()})
+			} else {
+				emit(StreamChunk{Err: "llm stream read: " + err.Error()})
+			}
+			return
+		}
 		c.breaker.Failure(time.Now().UTC())
+		if ctx.Err() != nil {
+			emit(StreamChunk{Err: ctx.Err().Error()})
+			return
+		}
+		emit(StreamChunk{Err: "llm stream interrupted before completion"})
 	}()
 	return ch
 }

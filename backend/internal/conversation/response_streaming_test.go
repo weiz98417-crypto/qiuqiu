@@ -59,6 +59,110 @@ func (stub *streamingSynthStub) StreamResponse(context.Context, string, relation
 	return ch, nil
 }
 
+func TestResponseDeliveryStreamingReportsMetricsAndObserver(t *testing.T) {
+	sink := &streamingSinkStub{}
+	synth := &streamingSynthStub{chunks: []SynthesizedSpeechChunk{
+		{SegmentIndex: 0, ChunkIndex: 0, StartMs: 0, Audio: []byte{1, 0, 2, 0}, Lipsync: &SpeechTimeline{FrameMS: 20, Frames: []uint8{10, 20, 30}, DurationMS: 60}},
+		{SegmentIndex: 0, ChunkIndex: 1, StartMs: 40, FinalChunk: true, Audio: []byte{3, 0}, Lipsync: &SpeechTimeline{FrameMS: 20, Frames: []uint8{40, 50}, DurationMS: 40}},
+		{SegmentIndex: 1, ChunkIndex: 0, StartMs: 0, FinalChunk: true, Audio: []byte{4, 0}, Lipsync: &SpeechTimeline{FrameMS: 20, Frames: []uint8{60}, DurationMS: 20}},
+	}}
+	tracker := newResponseTrackerStub()
+	service := NewResponseDeliveryService(sink, synth, tracker, nil)
+	service.EnableStreaming()
+	var observed []ResponseDeliveryResult
+	service.WithResultObserver(func(_ ResponseDeliveryRequest, result ResponseDeliveryResult) {
+		observed = append(observed, result)
+	})
+	result, err := service.Deliver(context.Background(), streamingRequest(), nil)
+	if err != nil {
+		t.Fatalf("deliver streaming: %v", err)
+	}
+	if result.Provider != "breeze" || !result.Streaming || !result.AudioDelivered {
+		t.Fatalf("streaming result metadata missing: %+v", result)
+	}
+	if result.ChunkCount != 3 || result.SegmentCount != 2 || result.LipsyncFrames != 6 || result.TotalBytes != 8 {
+		t.Fatalf("streaming metrics = %+v", result)
+	}
+	if len(observed) != 1 || observed[0].ChunkCount != 3 || observed[0].Provider != "breeze" || !observed[0].Streaming {
+		t.Fatalf("result observer = %+v", observed)
+	}
+	if sink.chunks[1].StartMs != 40 {
+		t.Fatalf("startMs metadata not propagated: %+v", sink.chunks[1])
+	}
+}
+
+func TestResponseDeliveryStreamingFallbackReasonsKeepTextOnly(t *testing.T) {
+	cases := []struct {
+		name       string
+		synth      *streamingSynthStub
+		reason     string
+		wantFailed bool
+	}{
+		{
+			name:       "missing tts configuration",
+			synth:      nil,
+			reason:     "tts unavailable",
+			wantFailed: false,
+		},
+		{
+			name:       "breeze error before first chunk",
+			synth:      &streamingSynthStub{err: errors.New("tts stream error 503: upstream unavailable")},
+			reason:     "tts stream error 503: upstream unavailable",
+			wantFailed: true,
+		},
+		{
+			name:       "empty audio stream",
+			synth:      &streamingSynthStub{chunks: []SynthesizedSpeechChunk{{SegmentIndex: 0, FinalChunk: true}}},
+			reason:     "empty audio",
+			wantFailed: true,
+		},
+		{
+			name:       "stream error chunk before audio",
+			synth:      &streamingSynthStub{chunks: []SynthesizedSpeechChunk{{SegmentIndex: 0, Err: "tts stream returned no audio"}}},
+			reason:     "tts stream returned no audio",
+			wantFailed: true,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sink := &streamingSinkStub{}
+			tracker := newResponseTrackerStub()
+			var audioSynth ResponseAudioSynthesizer
+			if testCase.synth != nil {
+				audioSynth = testCase.synth
+			}
+			service := NewResponseDeliveryService(sink, audioSynth, tracker, nil)
+			service.EnableStreaming()
+			var observed []ResponseDeliveryResult
+			service.WithResultObserver(func(_ ResponseDeliveryRequest, result ResponseDeliveryResult) {
+				observed = append(observed, result)
+			})
+			result, err := service.Deliver(context.Background(), streamingRequest(), nil)
+			if err != nil {
+				t.Fatalf("fallback should still deliver text: %v", err)
+			}
+			if len(sink.replies) != 1 || sink.replies[0].Text != "球进了！这脚真漂亮。" {
+				t.Fatalf("text was not delivered as fallback: %+v", sink.replies)
+			}
+			if result.AudioDelivered || len(sink.starts) != 0 || len(sink.chunks) != 0 || len(sink.ends) != 0 || len(sink.audio) != 0 {
+				t.Fatalf("fallback emitted audio: result=%+v starts=%d chunks=%d ends=%d legacy=%d", result, len(sink.starts), len(sink.chunks), len(sink.ends), len(sink.audio))
+			}
+			if result.FallbackReason != testCase.reason || result.FallbackFailed != testCase.wantFailed {
+				t.Fatalf("fallback result = %+v, want reason %q failed=%v", result, testCase.reason, testCase.wantFailed)
+			}
+			if len(sink.statuses) == 0 || sink.statuses[0].State != "tts_fallback" || sink.statuses[0].Reason != testCase.reason {
+				t.Fatalf("voice_status fallback reason missing: %+v", sink.statuses)
+			}
+			if testCase.synth != nil && len(observed) != 1 {
+				t.Fatalf("observer calls = %d, want 1", len(observed))
+			}
+			if len(observed) == 1 && (observed[0].FallbackReason != testCase.reason || observed[0].FallbackFailed != testCase.wantFailed) {
+				t.Fatalf("observed fallback = %+v", observed[0])
+			}
+		})
+	}
+}
+
 func streamingRequest() ResponseDeliveryRequest {
 	request := responseRequest()
 	request.Reply = "球进了！这脚真漂亮。"

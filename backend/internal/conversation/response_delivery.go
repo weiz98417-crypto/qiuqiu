@@ -19,6 +19,10 @@ type ReplyDelivery struct {
 	EventID      string
 	DeliveryKey  string
 	Presentation relationship.PresentationPlan
+	Streaming    bool
+	Revision     int
+	Final        bool
+	Fallback     bool
 }
 
 type AudioDelivery struct {
@@ -96,10 +100,18 @@ type ResponseDeliveryRequest struct {
 }
 
 type ResponseDeliveryResult struct {
-	Duplicate      bool
-	TextDelivered  bool
-	AudioDelivered bool
-	FallbackReason string
+	Duplicate           bool
+	TextDelivered       bool
+	AudioDelivered      bool
+	FallbackReason      string
+	FallbackFailed      bool
+	Provider            string
+	Streaming           bool
+	FirstChunkLatencyMS int64
+	ChunkCount          int
+	SegmentCount        int
+	LipsyncFrames       int
+	TotalBytes          int
 }
 
 type ResponseDeliveryService struct {
@@ -110,6 +122,7 @@ type ResponseDeliveryService struct {
 	now              func() time.Time
 	mu               sync.Mutex
 	streamingEnabled bool
+	resultObserver   func(ResponseDeliveryRequest, ResponseDeliveryResult)
 }
 
 func NewResponseDeliveryService(sink ResponseSink, synthesizer ResponseAudioSynthesizer, tracker ResponseDeliveryTracker, recorder MediaDeliveryRecorder) *ResponseDeliveryService {
@@ -122,8 +135,16 @@ func NewResponseDeliveryService(sink ResponseSink, synthesizer ResponseAudioSynt
 	}
 }
 
-func (service *ResponseDeliveryService) Deliver(ctx context.Context, request ResponseDeliveryRequest, playback Playback) (ResponseDeliveryResult, error) {
-	result := ResponseDeliveryResult{}
+// WithResultObserver registers a callback invoked once per Deliver call with
+// the normalized request and the final delivery metrics (including fallback
+// reasons), so callers can persist voice telemetry onto the Trace.
+func (service *ResponseDeliveryService) WithResultObserver(observer func(ResponseDeliveryRequest, ResponseDeliveryResult)) {
+	if service != nil {
+		service.resultObserver = observer
+	}
+}
+
+func (service *ResponseDeliveryService) Deliver(ctx context.Context, request ResponseDeliveryRequest, playback Playback) (result ResponseDeliveryResult, err error) {
 	if service == nil || service.sink == nil || service.tracker == nil {
 		return result, errors.New("response delivery service is not configured")
 	}
@@ -140,6 +161,14 @@ func (service *ResponseDeliveryService) Deliver(ctx context.Context, request Res
 	if request.DeliveryKey == "" {
 		request.DeliveryKey = request.Trace.ID
 	}
+	if service.synthesizer != nil {
+		result.Provider = "breeze"
+	}
+	defer func() {
+		if service.resultObserver != nil {
+			service.resultObserver(request, result)
+		}
+	}()
 
 	service.mu.Lock()
 	if existing, ok := service.tracker.LookupByDeliveryKey(request.DeliveryKey); ok && existing.TraceID != request.Trace.ID {
@@ -267,6 +296,7 @@ func (service *ResponseDeliveryService) completeWithFallback(ctx context.Context
 	mediaState := "skipped"
 	if cause != nil || reason == "empty audio" {
 		mediaState = "failed"
+		result.FallbackFailed = true
 	}
 	recordErr := service.recordMedia(ctx, request, "", mediaState, reason)
 	var transitionErr error

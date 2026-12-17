@@ -73,6 +73,7 @@ type MessageRequest struct {
 	ProgressiveSchedule bool
 	Now                 time.Time
 	Voice               *VoiceTraceMetadata
+	Stream              *ReplyStreamHooks
 }
 
 type Response struct {
@@ -200,15 +201,22 @@ type Trace struct {
 }
 
 type VoiceTraceMetadata struct {
-	ASRStatus      string `json:"asrStatus,omitempty"`
-	ASRText        string `json:"asrText,omitempty"`
-	ASRError       string `json:"asrError,omitempty"`
-	ASRProvider    string `json:"asrProvider,omitempty"`
-	TTSStatus      string `json:"ttsStatus,omitempty"`
-	TTSError       string `json:"ttsError,omitempty"`
-	TTSMime        string `json:"ttsMime,omitempty"`
-	TTSByteCount   int    `json:"ttsByteCount,omitempty"`
-	PlaybackStatus string `json:"playbackStatus,omitempty"`
+	ASRStatus           string `json:"asrStatus,omitempty"`
+	ASRText             string `json:"asrText,omitempty"`
+	ASRError            string `json:"asrError,omitempty"`
+	ASRProvider         string `json:"asrProvider,omitempty"`
+	TTSStatus           string `json:"ttsStatus,omitempty"`
+	TTSError            string `json:"ttsError,omitempty"`
+	TTSMime             string `json:"ttsMime,omitempty"`
+	TTSByteCount        int    `json:"ttsByteCount,omitempty"`
+	TTSProvider         string `json:"ttsProvider,omitempty"`
+	TTSStreaming        bool   `json:"ttsStreaming,omitempty"`
+	FirstChunkLatencyMS int64  `json:"firstChunkLatencyMs,omitempty"`
+	TTSChunkCount       int    `json:"ttsChunkCount,omitempty"`
+	TTSSegmentCount     int    `json:"ttsSegmentCount,omitempty"`
+	LipsyncFrames       int    `json:"lipsyncFrames,omitempty"`
+	FallbackReason      string `json:"fallbackReason,omitempty"`
+	PlaybackStatus      string `json:"playbackStatus,omitempty"`
 }
 
 type ToolCall struct {
@@ -321,6 +329,13 @@ type ModelCallTrace struct {
 
 type ReplyRealizer interface {
 	Realize(ctx context.Context, req RealizationRequest) (RealizedTurn, error)
+}
+
+// StreamingReplyRealizer streams token deltas from the language layer. The
+// caller validates sentences before releasing them; an emit error aborts the
+// upstream stream.
+type StreamingReplyRealizer interface {
+	RealizeStream(ctx context.Context, req RealizationRequest, emit func(delta string) error) (RealizedTurn, error)
 }
 
 type realizerPromptProvider interface {
@@ -806,6 +821,7 @@ func (a *Agent) handleMessage(ctx context.Context, req MessageRequest) (Response
 		ProgressiveSchedule: req.ProgressiveSchedule,
 		Now:                 req.Now,
 		Voice:               req.Voice,
+		Stream:              req.Stream,
 	})
 }
 
@@ -2621,6 +2637,11 @@ func (a *Agent) realizeReply(ctx context.Context, req AgentBoundaryRequest, inte
 	} else if len(anchors) > 0 {
 		factMode = relationship.FactModeAnchored
 	}
+	if hooks := req.Stream; hooks != nil && hooks.OnSentence != nil && len(anchors) == 0 && factMode == relationship.FactModeNone {
+		if streamer, ok := a.realizer.(StreamingReplyRealizer); ok {
+			return a.realizeReplyStreaming(ctx, realizeCtx, req, intent, reliable, decision, trace, streamer, hooks)
+		}
+	}
 	grounding := relationship.GroundedContent{
 		Intent:          string(intent),
 		ReliableText:    reliable,
@@ -2662,19 +2683,6 @@ func (a *Agent) realizeReply(ctx context.Context, req AgentBoundaryRequest, inte
 	trace.Reason = "relationship_plan_realized"
 	trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "realized"}})
 	return strings.TrimSpace(realized.Text)
-}
-
-func validateRealizedConversationTurn(input string, intent Intent, text string) error {
-	if isPresenceOnlyReply(text) && !isPresenceCheck(input) {
-		return fmt.Errorf("realized natural turn became a presence acknowledgement")
-	}
-	if intent != IntentEmotionReaction || !isDisbeliefReaction(input) {
-		return nil
-	}
-	if !containsAny(text, "真的假的", "真的吗", "认真的吗", "不会吧", "不是吧", "开玩笑吧", "刚刚", "那一下", "这一下", "这球") {
-		return fmt.Errorf("realized disbelief reaction dropped its conversational context")
-	}
-	return nil
 }
 
 func isPresenceOnlyReply(text string) bool {
@@ -2750,104 +2758,6 @@ func isCompanionDirectedSmalltalk(input string) bool {
 		"有点意思", "挺有意思", "真有意思", "说你呢", "我是说你", "我说的是你", "我觉得你",
 		"你很", "你真", "你挺", "你有点", "你也是", "你才", "夸你",
 	)
-}
-
-func validateRealizedText(text, allowedSource string, decision relationship.Decision) error {
-	text = strings.TrimSpace(text)
-	policy := decision.Speech.Content
-	if policy.MaxCharacters > 0 && len([]rune(text)) > policy.MaxCharacters {
-		return fmt.Errorf("realized reply exceeds character limit")
-	}
-	if policy.MaxSentences > 0 && realizedSentenceCount(text) > policy.MaxSentences {
-		return fmt.Errorf("realized reply exceeds sentence limit")
-	}
-	if !policy.QuestionAllowed && strings.ContainsAny(text, "?？") {
-		return fmt.Errorf("realized reply contains an unplanned question")
-	}
-	if policy.QuestionAllowed && strings.Count(text, "?")+strings.Count(text, "？") > 1 {
-		return fmt.Errorf("realized reply contains too many questions")
-	}
-	if !replyPreservesAnchors(text, policy.RequiredAnchors) {
-		return fmt.Errorf("realized reply dropped required anchors")
-	}
-	if forbidsNewMatchClaims(policy.ForbiddenClaims) && containsMatchFactLanguage(text) {
-		return fmt.Errorf("realized reply introduced a forbidden match claim")
-	}
-	if forbidsClaim(policy.ForbiddenClaims, "new_player") && containsNewKnownPlayer(text, allowedSource) {
-		return fmt.Errorf("realized reply introduced a new player")
-	}
-	for _, topic := range policy.ForbiddenTopics {
-		if topic != "" && strings.Contains(text, topic) {
-			return fmt.Errorf("realized reply crossed a user topic boundary")
-		}
-	}
-	if policy.BanterScope == "" && containsAny(text, "毒奶", "逗你", "开你玩笑", "又被我说中", "就你这") {
-		return fmt.Errorf("realized reply used banter without permission")
-	}
-	for _, addressing := range []string{"老伙计", "老球友", "兄弟", "哥们", "搭子"} {
-		if strings.Contains(text, addressing) && policy.Addressing != addressing {
-			return fmt.Errorf("realized reply used unpermitted addressing")
-		}
-	}
-	if containsAny(text, "老公", "老婆", "主人", "奴才") {
-		return fmt.Errorf("realized reply used forbidden relationship addressing")
-	}
-	if containsPersonalInsultLanguage(text) {
-		return fmt.Errorf("realized reply contains a personal insult")
-	}
-	if containsAny(text, "我操", "我艹", "妈的", "他妈的") {
-		return fmt.Errorf("realized reply contains directed or excessive profanity")
-	}
-	if strings.Contains(text, "卧槽") && policy.ProfanityLevel != "strong_non_directed" {
-		return fmt.Errorf("realized reply exceeds permitted profanity level")
-	}
-	if (containsDelimitedPhrase(text, "我去") || containsDelimitedPhrase(text, "靠") || strings.Contains(text, "真离谱")) &&
-		policy.ProfanityLevel != "mild_non_directed" && policy.ProfanityLevel != "strong_non_directed" {
-		return fmt.Errorf("realized reply exceeds permitted profanity level")
-	}
-	currentHash := phraseHash(text)
-	for _, recentHash := range policy.RecentPhraseHashes {
-		if currentHash == recentHash {
-			return fmt.Errorf("realized reply repeated a recent phrase")
-		}
-	}
-	for _, forbidden := range []string{
-		"无论如何我都会陪着你",
-		"永远陪着你",
-		"一直等你",
-		"你是我唯一",
-		"只有我懂你",
-		"不要离开我",
-		"终于来了",
-		"怎么才来",
-		"离不开你",
-		"属于我",
-		"我最懂你",
-		"宝贝",
-		"亲爱的",
-		"老公",
-		"老婆",
-		"主人",
-		"我能理解你的感受",
-		"如果你愿意的话",
-		"需要我帮你",
-		"你的感受很重要",
-		"根据已确认的比赛信息",
-		"作为一个AI",
-		"作为 AI",
-		"导播台",
-		"后台",
-		"Trace",
-		"历史记录",
-		"内部记录",
-		"关系记忆",
-		"记忆库",
-	} {
-		if strings.Contains(text, forbidden) {
-			return fmt.Errorf("realized reply contains forbidden language")
-		}
-	}
-	return nil
 }
 
 func (a *Agent) recentPhraseHashes(ctx context.Context, matchID, userID string, enabled bool, trace *Trace) []uint64 {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"qiuqiu/internal/contextasm"
 	"qiuqiu/internal/llm"
@@ -69,6 +70,100 @@ func (realizer *LLMReplyRealizer) Realize(ctx context.Context, req RealizationRe
 	if req.Decision.Speech == nil {
 		return RealizedTurn{}, fmt.Errorf("reply realizer received a silent decision")
 	}
+	messages, snapshot, err := realizer.buildMessages(req)
+	if err != nil {
+		return RealizedTurn{}, err
+	}
+	result, err := realizer.client.GenerateWithMessages(ctx, messages, 0.55)
+	modelName := ""
+	if realizer.client != nil {
+		modelName = realizer.client.ModelName()
+	}
+	if err != nil {
+		return RealizedTurn{ModelCall: &ModelCallTrace{Role: "realizer", Model: modelName, Error: err.Error()}}, err
+	}
+	modelCall := &ModelCallTrace{
+		Role:             "realizer",
+		Model:            modelName,
+		PromptTokens:     result.PromptTokens,
+		CompletionTokens: result.CompletionTokens,
+		TotalTokens:      result.TotalTokens,
+		UsageMissing:     result.UsageMissing,
+		LatencyMS:        int(result.Duration.Milliseconds()),
+	}
+	text := strings.TrimSpace(result.Text)
+	if text == "" {
+		modelCall.Error = "empty output"
+		modelCall.Fallback = "realizer_empty"
+		return RealizedTurn{ModelCall: modelCall}, fmt.Errorf("reply realizer returned empty output")
+	}
+	return RealizedTurn{Text: text, Context: &snapshot, ModelCall: modelCall}, nil
+}
+
+// RealizeStream streams validated-free token deltas to emit; callers remain
+// responsible for incremental validation and for cancelling via ctx/emit error.
+func (realizer *LLMReplyRealizer) RealizeStream(ctx context.Context, req RealizationRequest, emit func(delta string) error) (RealizedTurn, error) {
+	if realizer == nil || realizer.client == nil {
+		return RealizedTurn{}, fmt.Errorf("reply realizer unavailable")
+	}
+	if req.Decision.Speech == nil {
+		return RealizedTurn{}, fmt.Errorf("reply realizer received a silent decision")
+	}
+	messages, snapshot, err := realizer.buildMessages(req)
+	if err != nil {
+		return RealizedTurn{}, err
+	}
+	start := time.Now()
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	modelName := realizer.client.ModelName()
+	modelCall := &ModelCallTrace{Role: "realizer", Model: modelName}
+	var text strings.Builder
+	usageMissing := true
+	totalTokens, promptTokens, completionTokens := 0, 0, 0
+	for chunk := range realizer.client.StreamWithMessages(streamCtx, messages, 0.55) {
+		if chunk.Err != "" {
+			modelCall.LatencyMS = int(time.Since(start).Milliseconds())
+			modelCall.Error = chunk.Err
+			return RealizedTurn{ModelCall: modelCall}, fmt.Errorf("reply realizer stream: %s", chunk.Err)
+		}
+		if chunk.Done {
+			promptTokens = chunk.PromptTokens
+			completionTokens = chunk.CompletionTokens
+			totalTokens = chunk.TotalTokens
+			usageMissing = totalTokens == 0 && promptTokens == 0 && completionTokens == 0
+			break
+		}
+		if chunk.Text == "" {
+			continue
+		}
+		text.WriteString(chunk.Text)
+		if emit != nil {
+			if emitErr := emit(chunk.Text); emitErr != nil {
+				cancel()
+				modelCall.LatencyMS = int(time.Since(start).Milliseconds())
+				modelCall.Error = emitErr.Error()
+				return RealizedTurn{ModelCall: modelCall}, emitErr
+			}
+		}
+	}
+	modelCall.LatencyMS = int(time.Since(start).Milliseconds())
+	modelCall.PromptTokens = promptTokens
+	modelCall.CompletionTokens = completionTokens
+	modelCall.TotalTokens = totalTokens
+	modelCall.UsageMissing = usageMissing
+	trimmed := strings.TrimSpace(text.String())
+	if trimmed == "" {
+		if modelCall.Error == "" {
+			modelCall.Error = "empty output"
+		}
+		modelCall.Fallback = "realizer_empty"
+		return RealizedTurn{ModelCall: modelCall}, fmt.Errorf("reply realizer returned empty output")
+	}
+	return RealizedTurn{Text: trimmed, Context: &snapshot, ModelCall: modelCall}, nil
+}
+
+func (realizer *LLMReplyRealizer) buildMessages(req RealizationRequest) ([]llm.Message, contextasm.Snapshot, error) {
 	content := req.Decision.Speech.Content
 	blocks := []contextasm.Block{
 		{
@@ -120,37 +215,13 @@ func (realizer *LLMReplyRealizer) Realize(ctx context.Context, req RealizationRe
 		Source:  realizer.promptSource,
 	})
 	if err != nil {
-		return RealizedTurn{}, err
+		return nil, contextasm.Snapshot{}, err
 	}
 	messages := []llm.Message{
 		{Role: "system", Content: assembled.SystemText},
 		{Role: "user", Content: assembled.UserText},
 	}
-	result, err := realizer.client.GenerateWithMessages(ctx, messages, 0.55)
-	modelName := ""
-	if realizer.client != nil {
-		modelName = realizer.client.ModelName()
-	}
-	if err != nil {
-		return RealizedTurn{ModelCall: &ModelCallTrace{Role: "realizer", Model: modelName, Error: err.Error()}}, err
-	}
-	modelCall := &ModelCallTrace{
-		Role:             "realizer",
-		Model:            modelName,
-		PromptTokens:     result.PromptTokens,
-		CompletionTokens: result.CompletionTokens,
-		TotalTokens:      result.TotalTokens,
-		UsageMissing:     result.UsageMissing,
-		LatencyMS:        int(result.Duration.Milliseconds()),
-	}
-	text := strings.TrimSpace(result.Text)
-	if text == "" {
-		modelCall.Error = "empty output"
-		modelCall.Fallback = "realizer_empty"
-		return RealizedTurn{ModelCall: modelCall}, fmt.Errorf("reply realizer returned empty output")
-	}
-	snapshot := assembled.Snapshot
-	return RealizedTurn{Text: text, Context: &snapshot, ModelCall: modelCall}, nil
+	return messages, assembled.Snapshot, nil
 }
 
 func formatRelationshipMemories(memories []relationship.RelationshipMemory) string {

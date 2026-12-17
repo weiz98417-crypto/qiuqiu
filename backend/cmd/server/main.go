@@ -643,9 +643,22 @@ func main() {
 			userTurnActive.Store(true)
 			conversationScheduler.SubmitUser(func(replyCtx context.Context, playback conversation.Playback) {
 				defer userTurnActive.Store(false)
+				var progressive *progressiveTurnDelivery
+				if cfg.VoiceStreamingEnabled && responseDelivery.CanStreamProgressively() {
+					progressive = newProgressiveTurnDelivery(replyCtx, responseDelivery, userID, matchIDStr, "conversation", "", "")
+					defer progressive.Discard()
+				}
+				var streamHooks *companion.ReplyStreamHooks
+				if progressive != nil {
+					streamHooks = progressive.hooks()
+				}
 				result, err := handleVoiceTurnWithFactRefresh(
 					func() matchstate.Snapshot { return matchStore.PublicSnapshot(matchIDStr) },
 					func(turnText, turnAudio, factRefresh string) (voiceSessionResult, error) {
+						options := voiceSessionOptions{ProgressiveSchedule: true, Timezone: timezone, FactRefresh: factRefresh}
+						if factRefresh == "" {
+							options.Stream = streamHooks
+						}
 						if strings.TrimSpace(asrProvider) != "" {
 							return handleTranscribedVoiceSessionWithSignalIDOptions(
 								replyCtx,
@@ -657,10 +670,10 @@ func main() {
 								asrProvider,
 								time.Now(),
 								signalID,
-								voiceSessionOptions{ProgressiveSchedule: true, Timezone: timezone, FactRefresh: factRefresh},
+								options,
 							)
 						}
-						return handleVoiceSessionWithSignalIDOptions(replyCtx, companionAgent, asrClient, nil, matchIDStr, userID, turnText, turnAudio, time.Now(), signalID, voiceSessionOptions{ProgressiveSchedule: true, Timezone: timezone, FactRefresh: factRefresh})
+						return handleVoiceSessionWithSignalIDOptions(replyCtx, companionAgent, asrClient, nil, matchIDStr, userID, turnText, turnAudio, time.Now(), signalID, options)
 					},
 					func(observationID string) bool {
 						if err := companionAgent.SuppressObservationFollowUp(replyCtx, observationID, time.Now().UTC()); err != nil {
@@ -712,50 +725,101 @@ func main() {
 					cleanupCancel()
 					return
 				}
-				_, deliveryErr := responseDelivery.Deliver(replyCtx, conversation.ResponseDeliveryRequest{
-					Reply: result.Reply, Trace: result.Trace, Presentation: result.Presentation,
-					Source: "conversation", DeliveryKey: result.Trace.ID, TTL: 30 * time.Second,
-					AfterText: func(context.Context) error {
-						if result.ScheduleLookup == nil || replyCtx.Err() != nil {
-							return nil
+				var deliveryErr error
+				deliveredProgressively := false
+				if progressive != nil && (progressive.HasRevisions() || progressive.Suppressed()) {
+					deliveryResult, progressiveErr := progressive.Result()
+					deliveredProgressively = true
+					deliveryErr = progressiveErr
+					if progressive.HasRevisions() {
+						applyVoiceDeliveryResult(&result.Trace, deliveryResult)
+						updateCtx, updateCancel := context.WithTimeout(context.Background(), 2*time.Second)
+						if err := companionAgent.UpdateTrace(updateCtx, result.Trace); err != nil {
+							log.Printf("progressive voice trace update error: %v", err)
 						}
+						updateCancel()
+					}
+					if result.ScheduleLookup != nil && replyCtx.Err() == nil {
 						lookup := *result.ScheduleLookup
-						lookupCtx, started := scheduleLookups.Start(connectionCtx, turnGeneration, lookup.ID, lookup.ExpiresAt)
-						if !started {
-							return nil
-						}
-						go func() {
-							response, resolveErr := companionAgent.ResolveScheduleLookup(lookupCtx, lookup)
-							if resolveErr != nil {
-								if !errors.Is(resolveErr, context.Canceled) && !errors.Is(resolveErr, context.DeadlineExceeded) && !errors.Is(resolveErr, companion.ErrScheduleLookupExpired) {
-									log.Printf("schedule lookup error: %v", resolveErr)
-								}
-								return
-							}
-							if lookupCtx.Err() != nil || !scheduleLookups.IsCurrent(lookup.ID) {
-								return
-							}
-							ttl := time.Until(lookup.ExpiresAt)
-							if ttl <= 0 {
-								scheduleLookups.Complete(lookup.ID)
-								return
-							}
-							conversationScheduler.SubmitProactive(lookup.ID, conversation.UrgencyNormal, ttl, func(resultCtx context.Context, resultPlayback conversation.Playback) {
-								if !scheduleLookups.Complete(lookup.ID) {
+						if lookupCtx, started := scheduleLookups.Start(connectionCtx, turnGeneration, lookup.ID, lookup.ExpiresAt); started {
+							go func() {
+								response, resolveErr := companionAgent.ResolveScheduleLookup(lookupCtx, lookup)
+								if resolveErr != nil {
+									if !errors.Is(resolveErr, context.Canceled) && !errors.Is(resolveErr, context.DeadlineExceeded) && !errors.Is(resolveErr, companion.ErrScheduleLookupExpired) {
+										log.Printf("schedule lookup error: %v", resolveErr)
+									}
 									return
 								}
-								_, err := responseDelivery.Deliver(resultCtx, conversation.ResponseDeliveryRequest{
-									Reply: response.Reply, Trace: response.Trace, Presentation: response.Presentation,
-									Source: "schedule_lookup", DeliveryKey: lookup.ID, TTL: ttl,
-								}, resultPlayback)
-								if err != nil && !errors.Is(err, context.Canceled) {
-									log.Printf("schedule lookup delivery error: %v", err)
+								if lookupCtx.Err() != nil || !scheduleLookups.IsCurrent(lookup.ID) {
+									return
 								}
-							})
-						}()
-						return nil
-					},
-				}, playback)
+								ttl := time.Until(lookup.ExpiresAt)
+								if ttl <= 0 {
+									scheduleLookups.Complete(lookup.ID)
+									return
+								}
+								conversationScheduler.SubmitProactive(lookup.ID, conversation.UrgencyNormal, ttl, func(resultCtx context.Context, resultPlayback conversation.Playback) {
+									if !scheduleLookups.Complete(lookup.ID) {
+										return
+									}
+									_, err := responseDelivery.Deliver(resultCtx, conversation.ResponseDeliveryRequest{
+										Reply: response.Reply, Trace: response.Trace, Presentation: response.Presentation,
+										Source: "schedule_lookup", DeliveryKey: lookup.ID, TTL: ttl,
+									}, resultPlayback)
+									if err != nil && !errors.Is(err, context.Canceled) {
+										log.Printf("schedule lookup delivery error: %v", err)
+									}
+								})
+							}()
+						}
+					}
+				}
+				if !deliveredProgressively {
+					_, deliveryErr = responseDelivery.Deliver(replyCtx, conversation.ResponseDeliveryRequest{
+						Reply: result.Reply, Trace: result.Trace, Presentation: result.Presentation,
+						Source: "conversation", DeliveryKey: result.Trace.ID, TTL: 30 * time.Second,
+						AfterText: func(context.Context) error {
+							if result.ScheduleLookup == nil || replyCtx.Err() != nil {
+								return nil
+							}
+							lookup := *result.ScheduleLookup
+							lookupCtx, started := scheduleLookups.Start(connectionCtx, turnGeneration, lookup.ID, lookup.ExpiresAt)
+							if !started {
+								return nil
+							}
+							go func() {
+								response, resolveErr := companionAgent.ResolveScheduleLookup(lookupCtx, lookup)
+								if resolveErr != nil {
+									if !errors.Is(resolveErr, context.Canceled) && !errors.Is(resolveErr, context.DeadlineExceeded) && !errors.Is(resolveErr, companion.ErrScheduleLookupExpired) {
+										log.Printf("schedule lookup error: %v", resolveErr)
+									}
+									return
+								}
+								if lookupCtx.Err() != nil || !scheduleLookups.IsCurrent(lookup.ID) {
+									return
+								}
+								ttl := time.Until(lookup.ExpiresAt)
+								if ttl <= 0 {
+									scheduleLookups.Complete(lookup.ID)
+									return
+								}
+								conversationScheduler.SubmitProactive(lookup.ID, conversation.UrgencyNormal, ttl, func(resultCtx context.Context, resultPlayback conversation.Playback) {
+									if !scheduleLookups.Complete(lookup.ID) {
+										return
+									}
+									_, err := responseDelivery.Deliver(resultCtx, conversation.ResponseDeliveryRequest{
+										Reply: response.Reply, Trace: response.Trace, Presentation: response.Presentation,
+										Source: "schedule_lookup", DeliveryKey: lookup.ID, TTL: ttl,
+									}, resultPlayback)
+									if err != nil && !errors.Is(err, context.Canceled) {
+										log.Printf("schedule lookup delivery error: %v", err)
+									}
+								})
+							}()
+							return nil
+						},
+					}, playback)
+				}
 				if deliveryErr != nil {
 					state := "failed"
 					if errors.Is(deliveryErr, context.Canceled) {
@@ -2256,6 +2320,7 @@ type voiceSessionOptions struct {
 	ProgressiveSchedule bool
 	Timezone            string
 	FactRefresh         string
+	Stream              *companion.ReplyStreamHooks
 }
 
 func completeVoiceSession(ctx context.Context, agent *companion.Agent, synthesizer speechSynthesizer, matchID, userID string, now time.Time, signalID string, result voiceSessionResult, voiceMeta *companion.VoiceTraceMetadata) (voiceSessionResult, error) {
@@ -2279,6 +2344,7 @@ func completeVoiceSessionWithOptions(ctx context.Context, agent *companion.Agent
 		ProgressiveSchedule: options.ProgressiveSchedule,
 		Now:                 now,
 		Voice:               nonEmptyVoiceMeta(voiceMeta),
+		Stream:              options.Stream,
 	})
 	if err != nil {
 		return result, err

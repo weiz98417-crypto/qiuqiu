@@ -231,6 +231,64 @@ func TestBreezeStreamCancellationClosesChannel(t *testing.T) {
 	}
 }
 
+func TestBreezeStreamFailureModesSurfaceReasonWithoutAudio(t *testing.T) {
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		wantErr string
+	}{
+		{
+			name: "5xx retry exhausted",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte("upstream failed"))
+			},
+			wantErr: "tts stream error 502",
+		},
+		{
+			name: "empty stream",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+			},
+			wantErr: "tts stream returned no audio",
+		},
+		{
+			name: "invalid ndjson",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = w.Write([]byte("not-json\n"))
+			},
+			wantErr: "tts stream decode",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := httptest.NewServer(testCase.handler)
+			defer server.Close()
+			client := NewClient("breeze-key").WithBaseURL(server.URL).WithHTTPClient(server.Client())
+			client.retryDelay = time.Millisecond
+			stream, err := client.SynthesizeStream(context.Background(), "测试", "")
+			if err != nil {
+				t.Fatalf("SynthesizeStream: %v", err)
+			}
+			var gotErr string
+			var audioBytes int
+			for chunk := range stream {
+				audioBytes += len(chunk.Audio)
+				if chunk.Err != "" {
+					gotErr = chunk.Err
+				}
+			}
+			if audioBytes != 0 {
+				t.Fatalf("failure emitted %d audio bytes", audioBytes)
+			}
+			if !strings.Contains(gotErr, testCase.wantErr) {
+				t.Fatalf("error = %q, want contains %q", gotErr, testCase.wantErr)
+			}
+		})
+	}
+}
+
 func TestCleanTextNormalizesWhitespace(t *testing.T) {
 	if got := CleanText("  你好\n\n球球  "); got != "你好 球球" {
 		t.Fatalf("CleanText = %q", got)

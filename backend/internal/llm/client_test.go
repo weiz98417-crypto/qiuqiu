@@ -3,9 +3,12 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestEvalMiMoUsesAPIKeyHeader(t *testing.T) {
@@ -46,6 +49,127 @@ func TestEvalBearerHeaderForNonMiMoProviders(t *testing.T) {
 	}
 	if !sawBearer {
 		t.Fatalf("expected bearer auth for non-MiMo provider")
+	}
+}
+
+func TestStreamWithMessagesEmitsTokensUsageAndDone(t *testing.T) {
+	var sawStream, sawAccept bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request ChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		sawStream = request.Stream && request.MaxTokens == 80
+		sawAccept = r.Header.Get("Accept") == "text/event-stream"
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"行，\"}}]}\n\n")
+		flusher.Flush()
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"看着呢。\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":5,\"total_tokens\":16}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "test-key", "test-model")
+	var text strings.Builder
+	var done Usage
+	doneCount := 0
+	for chunk := range client.StreamWithMessages(context.Background(), []Message{{Role: "user", Content: "hi"}}, 0.3) {
+		if chunk.Err != "" {
+			t.Fatalf("stream error: %s", chunk.Err)
+		}
+		text.WriteString(chunk.Text)
+		if chunk.Done {
+			doneCount++
+			done = Usage{PromptTokens: chunk.PromptTokens, CompletionTokens: chunk.CompletionTokens, TotalTokens: chunk.TotalTokens}
+		}
+	}
+	if !sawStream || !sawAccept {
+		t.Fatalf("stream request flags: stream=%v accept=%v", sawStream, sawAccept)
+	}
+	if text.String() != "行，看着呢。" || doneCount != 1 || done.TotalTokens != 16 || done.PromptTokens != 11 {
+		t.Fatalf("stream output text=%q done=%d usage=%+v", text.String(), doneCount, done)
+	}
+}
+
+func TestStreamWithMessagesReportsEmptyTimeoutAndDisconnectErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		handler    http.HandlerFunc
+		ctxTimeout time.Duration
+		wantText   string
+		wantErr    string
+	}{
+		{
+			name: "empty stream",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			},
+			wantErr: "",
+		},
+		{
+			name: "upstream disconnect without done",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"半句\"}}]}\n\n")
+			},
+			wantText: "半句",
+			wantErr:  "llm stream interrupted before completion",
+		},
+		{
+			name: "timeout",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+				}
+			},
+			ctxTimeout: 40 * time.Millisecond,
+			wantErr:    "context deadline exceeded",
+		},
+		{
+			name: "http status error",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte("slow down"))
+			},
+			wantErr: "llm stream status 429",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := httptest.NewServer(testCase.handler)
+			defer server.Close()
+			client := NewClient(server.URL, "test-key", "test-model")
+			ctx := context.Background()
+			var cancel context.CancelFunc
+			if testCase.ctxTimeout > 0 {
+				ctx, cancel = context.WithTimeout(ctx, testCase.ctxTimeout)
+				defer cancel()
+			}
+			var text strings.Builder
+			var gotErr string
+			for chunk := range client.StreamWithMessages(ctx, []Message{{Role: "user", Content: "hi"}}, 0.3) {
+				text.WriteString(chunk.Text)
+				if chunk.Err != "" {
+					gotErr = chunk.Err
+				}
+			}
+			if text.String() != testCase.wantText {
+				t.Fatalf("text = %q, want %q", text.String(), testCase.wantText)
+			}
+			if testCase.wantErr == "" {
+				if gotErr != "" {
+					t.Fatalf("unexpected error: %s", gotErr)
+				}
+			} else if !strings.Contains(gotErr, testCase.wantErr) {
+				t.Fatalf("error = %q, want contains %q", gotErr, testCase.wantErr)
+			}
+		})
 	}
 }
 

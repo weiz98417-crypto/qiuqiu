@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"qiuqiu/internal/relationship"
 )
@@ -29,6 +30,7 @@ type StreamChunkDelivery struct {
 	DeliveryKey  string
 	SegmentIndex int
 	ChunkIndex   int
+	StartMs      int
 	FinalChunk   bool
 	Audio        []byte
 	Lipsync      *SpeechTimeline
@@ -39,11 +41,14 @@ type StreamEnd struct {
 	DeliveryKey string
 	Segments    int
 	TotalBytes  int
+	Status      string
+	Reason      string
 }
 
 type SynthesizedSpeechChunk struct {
 	SegmentIndex int
 	ChunkIndex   int
+	StartMs      int
 	FinalChunk   bool
 	Audio        []byte
 	Lipsync      *SpeechTimeline
@@ -85,6 +90,8 @@ func (service *ResponseDeliveryService) deliverStreaming(
 	sink StreamingResponseSink,
 	synthesizer StreamingResponseSynthesizer,
 ) (ResponseDeliveryResult, error) {
+	result.Streaming = true
+	startedAt := time.Now()
 	chunks, err := synthesizer.StreamResponse(ctx, request.Reply, request.Presentation)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -97,6 +104,7 @@ func (service *ResponseDeliveryService) deliverStreaming(
 	totalBytes := 0
 	segmentSet := map[int]bool{}
 	chunkCount := 0
+	lipsyncFrames := 0
 	for chunk := range chunks {
 		if chunk.Err != "" {
 			if ctx.Err() != nil {
@@ -114,7 +122,7 @@ func (service *ResponseDeliveryService) deliverStreaming(
 			service.interrupt(request.Trace.ID)
 			return result, ctx.Err()
 		}
-		if len(chunk.Audio) == 0 && !chunk.FinalChunk {
+		if len(chunk.Audio) == 0 {
 			continue
 		}
 		if !started {
@@ -139,6 +147,7 @@ func (service *ResponseDeliveryService) deliverStreaming(
 			}
 			service.mu.Unlock()
 			started = true
+			result.FirstChunkLatencyMS = time.Since(startedAt).Milliseconds()
 			if playback != nil {
 				playback(request.Trace.ID)
 			}
@@ -149,6 +158,7 @@ func (service *ResponseDeliveryService) deliverStreaming(
 		if err := sink.DeliverStreamChunk(ctx, StreamChunkDelivery{
 			TraceID: request.Trace.ID, DeliveryKey: request.DeliveryKey,
 			SegmentIndex: chunk.SegmentIndex, ChunkIndex: chunk.ChunkIndex,
+			StartMs:     chunk.StartMs,
 			FinalChunk: chunk.FinalChunk, Audio: chunk.Audio, Lipsync: chunk.Lipsync,
 		}); err != nil {
 			_ = service.tracker.Transition(request.Trace.ID, DeliveryFailed, service.timestamp())
@@ -158,7 +168,14 @@ func (service *ResponseDeliveryService) deliverStreaming(
 		totalBytes += len(chunk.Audio)
 		chunkCount++
 		segmentSet[chunk.SegmentIndex] = true
+		if chunk.Lipsync != nil {
+			lipsyncFrames += len(chunk.Lipsync.Frames)
+		}
 	}
+	result.TotalBytes = totalBytes
+	result.ChunkCount = chunkCount
+	result.SegmentCount = len(segmentSet)
+	result.LipsyncFrames = lipsyncFrames
 	if !started {
 		return service.completeWithFallback(ctx, request, result, "empty audio", nil)
 	}

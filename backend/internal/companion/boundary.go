@@ -14,6 +14,7 @@ type AgentBoundaryRequest struct {
 	ProgressiveSchedule bool                `json:"progressiveSchedule,omitempty"`
 	Now                 time.Time           `json:"now"`
 	Voice               *VoiceTraceMetadata `json:"voice,omitempty"`
+	Stream              *ReplyStreamHooks   `json:"-"`
 }
 
 type AgentBoundaryResponse struct {
@@ -32,6 +33,18 @@ func sanitizeVoiceMetadata(meta *VoiceTraceMetadata) *VoiceTraceMetadata {
 	clean := *meta
 	if clean.TTSByteCount < 0 {
 		clean.TTSByteCount = 0
+	}
+	if clean.FirstChunkLatencyMS < 0 {
+		clean.FirstChunkLatencyMS = 0
+	}
+	if clean.TTSChunkCount < 0 {
+		clean.TTSChunkCount = 0
+	}
+	if clean.TTSSegmentCount < 0 {
+		clean.TTSSegmentCount = 0
+	}
+	if clean.LipsyncFrames < 0 {
+		clean.LipsyncFrames = 0
 	}
 	return &clean
 }

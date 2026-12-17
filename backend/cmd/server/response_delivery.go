@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"log"
+	"time"
 
 	"qiuqiu/internal/companion"
 	"qiuqiu/internal/conversation"
@@ -12,17 +14,26 @@ import (
 type websocketResponseSink struct{ writer *wsWriter }
 
 func (sink websocketResponseSink) DeliverReply(_ context.Context, delivery conversation.ReplyDelivery) error {
+	data := qiuqiuReplyData(
+		delivery.Text,
+		delivery.TraceID,
+		delivery.Source,
+		delivery.EventID,
+		delivery.DeliveryKey,
+		delivery.Presentation,
+	)
+	if delivery.Streaming || delivery.Revision > 0 || delivery.Final || delivery.Fallback {
+		data["streaming"] = delivery.Streaming
+		data["revision"] = delivery.Revision
+		data["final"] = delivery.Final
+		if delivery.Fallback {
+			data["fallback"] = true
+		}
+	}
 	return sink.writer.SendJSON(map[string]interface{}{
 		"type":  "event",
 		"event": "qiuqiu_reply",
-		"data": qiuqiuReplyData(
-			delivery.Text,
-			delivery.TraceID,
-			delivery.Source,
-			delivery.EventID,
-			delivery.DeliveryKey,
-			delivery.Presentation,
-		),
+		"data": data,
 	})
 }
 
@@ -79,7 +90,64 @@ func newResponseDeliveryService(writer *wsWriter, agent *companion.Agent, synthe
 	if streamingEnabled {
 		service.EnableStreaming()
 	}
+	if agent != nil {
+		service.WithResultObserver(func(request conversation.ResponseDeliveryRequest, result conversation.ResponseDeliveryResult) {
+			if result.Duplicate || request.Trace.ID == "" || request.Trace.MatchID == "" {
+				return
+			}
+			if !result.Streaming && result.FallbackReason == "" && !result.AudioDelivered {
+				return
+			}
+			trace := request.Trace
+			applyVoiceDeliveryResult(&trace, result)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := agent.UpdateTrace(ctx, trace); err != nil {
+				log.Printf("voice trace telemetry update error: %v", err)
+			}
+		})
+	}
 	return service
+}
+
+func applyVoiceDeliveryResult(trace *companion.Trace, result conversation.ResponseDeliveryResult) {
+	if trace == nil {
+		return
+	}
+	meta := ensureVoiceMeta(trace.Voice)
+	if result.Provider != "" {
+		meta.TTSProvider = result.Provider
+	}
+	meta.TTSStreaming = result.Streaming
+	if result.FirstChunkLatencyMS > 0 {
+		meta.FirstChunkLatencyMS = result.FirstChunkLatencyMS
+	}
+	if result.ChunkCount > 0 {
+		meta.TTSChunkCount = result.ChunkCount
+	}
+	if result.SegmentCount > 0 {
+		meta.TTSSegmentCount = result.SegmentCount
+	}
+	if result.LipsyncFrames > 0 {
+		meta.LipsyncFrames = result.LipsyncFrames
+	}
+	if result.TotalBytes > 0 {
+		meta.TTSByteCount = result.TotalBytes
+		meta.TTSMime = "audio/pcm;rate=24000;format=s16le"
+	}
+	if result.AudioDelivered {
+		meta.TTSStatus = "ok"
+		meta.FallbackReason = ""
+	}
+	if result.FallbackReason != "" {
+		meta.TTSStatus = "skipped"
+		if result.FallbackFailed {
+			meta.TTSStatus = "failed"
+			meta.TTSError = result.FallbackReason
+		}
+		meta.FallbackReason = result.FallbackReason
+	}
+	trace.Voice = meta
 }
 
 func (sink websocketResponseSink) DeliverStreamStart(_ context.Context, start conversation.StreamStart) error {
@@ -105,6 +173,7 @@ func (sink websocketResponseSink) DeliverStreamChunk(_ context.Context, chunk co
 		"chunkIndex":   chunk.ChunkIndex,
 		"finalChunk":   chunk.FinalChunk,
 	}
+	meta["startMs"] = chunk.StartMs
 	if chunk.Lipsync != nil {
 		meta["lipsync"] = chunk.Lipsync
 		if chunk.Lipsync.DurationMS > 0 {
@@ -118,11 +187,18 @@ func (sink websocketResponseSink) DeliverStreamChunk(_ context.Context, chunk co
 }
 
 func (sink websocketResponseSink) DeliverStreamEnd(_ context.Context, end conversation.StreamEnd) error {
-	return sink.writer.SendJSON(map[string]interface{}{
+	message := map[string]interface{}{
 		"type":        "voice_stream_end",
 		"traceId":     end.TraceID,
 		"deliveryKey": end.DeliveryKey,
 		"segments":    end.Segments,
 		"totalBytes":  end.TotalBytes,
-	})
+	}
+	if end.Status != "" {
+		message["status"] = end.Status
+	}
+	if end.Reason != "" {
+		message["reason"] = end.Reason
+	}
+	return sink.writer.SendJSON(message)
 }
