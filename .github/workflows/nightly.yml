@@ -1,0 +1,55 @@
+name: Nightly Evals
+
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      run_real_smoke:
+        description: Run explicit opt-in real provider smoke (requires repository secrets)
+        type: boolean
+        default: false
+
+jobs:
+  nightly-evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: qiuqiu
+          POSTGRES_PASSWORD: qiuqiu
+          POSTGRES_DB: qiuqiu
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qiuqiu -d qiuqiu"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://qiuqiu:qiuqiu@localhost:5432/qiuqiu?sslmode=disable
+      QIUQIU_EVAL_REAL_PROVIDER: ${{ inputs.run_real_smoke && '1' || '0' }}
+      QIUQIU_EVAL_REAL_CONFIRM: ${{ inputs.run_real_smoke && '1' || '0' }}
+      MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
+      BREEZE_API_KEY: ${{ secrets.BREEZE_API_KEY }}
+      QIUQIU_EVAL_REAL_BUDGET_USD: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/evals/run.mjs --tier nightly ${{ inputs.run_real_smoke && '--confirm-real' || '' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qiuqiu-nightly-eval-artifacts
+          path: artifacts/evals/
+          if-no-files-found: ignore

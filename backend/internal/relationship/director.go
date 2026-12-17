@@ -96,6 +96,7 @@ func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 				AllowedBanterScopes: allowedBanterScopes(state.Relationship.Banter),
 				GreetingDelivered:   state.Relationship.GreetingDeliveredAt != nil,
 				InitiativeMode:      state.Relationship.Preferences.InitiativeMode,
+				Talkativeness:       NormalizeTalkativeness(state.Relationship.Preferences.Talkativeness),
 				AnalysisAppetite:    state.Relationship.Preferences.AnalysisAppetite,
 			},
 			Presentation:  presentationFor(state.Match.Affect, signal, actions),
@@ -136,6 +137,11 @@ func validateSignal(signal Signal) error {
 	}
 	switch signal.Kind {
 	case SignalSessionOpened, SignalUserTurn, SignalMatchEvent, SignalDeliveryResult:
+		return nil
+	case SignalPreferencesUpdated:
+		if signal.Preferences == nil {
+			return fmt.Errorf("preferences payload is required")
+		}
 		return nil
 	default:
 		return fmt.Errorf("unsupported signal kind %q", signal.Kind)

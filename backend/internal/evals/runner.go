@@ -16,11 +16,74 @@ func Run(ctx context.Context, cases []Case) Report {
 	startedAt := time.Now().UTC()
 	report := Report{SchemaVersion: SchemaVersion, StartedAt: startedAt}
 	for _, evalCase := range cases {
-		report.Cases = append(report.Cases, runCase(ctx, evalCase))
+		report.Cases = append(report.Cases, runCaseTrials(ctx, evalCase))
 	}
 	report.FinishedAt = time.Now().UTC()
 	report.Scorecard = summarize(report.Cases)
 	return report
+}
+
+func runCaseTrials(ctx context.Context, evalCase Case) CaseResult {
+	trials := evalCase.EffectiveTrials()
+	if trials <= 1 {
+		result := runCase(ctx, evalCase)
+		result.Trials = 1
+		if result.Passed {
+			result.PassedTrials = 1
+			result.Status = "pass"
+			result.PassAtK = 1
+			result.PassK = 1
+		} else {
+			result.PassedTrials = 0
+			result.Status = "fail"
+			result.PassAtK = 0
+			result.PassK = 0
+		}
+		return result
+	}
+	results := make([]CaseResult, 0, trials)
+	passedTrials := 0
+	for index := 0; index < trials; index++ {
+		result := runCase(ctx, evalCase)
+		if result.Passed {
+			passedTrials++
+		}
+		results = append(results, result)
+	}
+	combined := results[0]
+	combined.Trials = trials
+	combined.PassedTrials = passedTrials
+	combined.PassAtK = 0
+	if passedTrials > 0 {
+		combined.PassAtK = 1
+	}
+	combined.PassK = float64(passedTrials) / float64(trials)
+	combined.LatencyMS = 0
+	for _, result := range results {
+		combined.LatencyMS += result.LatencyMS
+	}
+	combined.LatencyMS = combined.LatencyMS / trials
+	switch {
+	case passedTrials == trials:
+		combined.Passed = true
+		combined.Status = "pass"
+		combined.Failures = nil
+	case passedTrials == 0:
+		combined.Passed = false
+		combined.Status = "fail"
+	default:
+		combined.Passed = false
+		combined.Status = "flaky"
+		combined.Failures = nil
+		for _, result := range results {
+			if !result.Passed {
+				combined.Failures = append(combined.Failures, result.Failures...)
+				combined.Steps = result.Steps
+				break
+			}
+		}
+	}
+	return combined
 }
 
 func runCase(ctx context.Context, evalCase Case) CaseResult {
@@ -290,6 +353,13 @@ func (result CaseResult) finish(startedAt time.Time) CaseResult {
 		failed[failure.Category] = true
 	}
 	result.Passed = len(result.Failures) == 0
+	if result.Status == "" {
+		if result.Passed {
+			result.Status = "pass"
+		} else {
+			result.Status = "fail"
+		}
+	}
 	for _, category := range []string{"truth", "trajectory", "trace", "voice"} {
 		if failed[category] {
 			result.Scores[category] = 0
@@ -310,9 +380,19 @@ func summarize(cases []CaseResult) Scorecard {
 	truth, trajectory, trace := 0, 0, 0
 	for _, result := range cases {
 		suiteTotals[result.Suite]++
-		if result.Passed {
+		switch result.Status {
+		case "pass":
 			scorecard.PassedCases++
 			suitePassed[result.Suite]++
+		case "flaky":
+			scorecard.FlakyCases++
+		case "blocked":
+			scorecard.BlockedCases++
+		}
+		if result.Passed {
+			if result.Status == "" {
+				scorecard.PassedCases++
+			}
 		}
 		if result.Scores["truth"] == 1 {
 			truth++

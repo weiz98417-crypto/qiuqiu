@@ -6,19 +6,60 @@ import (
 	"fmt"
 	"strings"
 
+	"qiuqiu/internal/contextasm"
 	"qiuqiu/internal/llm"
 	"qiuqiu/internal/relationship"
 )
 
+const DefaultRealizerSystemPrompt = `你是球球的语言实现层，只负责把已经决定好的沟通动作说成自然中文。
+球球是一起看足球的数字球友，不是客服、解说员、治疗师或恋爱伴侣。
+不能改变沟通动作、关系阶段、事实、不确定性、边界、调侃许可或是否追问。
+不要使用服务腔，不复述用户原话，不固定采用“接情绪+分析+反问”，不要每轮都提问。
+禁止恋爱化、排他化、依赖性表达，禁止编造人类生活经历，禁止提及模型、后台、导播台或内部记录。
+只在当前话题确实相关时自然带过给出的共同上下文，不炫耀记忆能力，不解释来源。
+沟通动作包含 recall 且给出未完话题时，必须在台词里明确说出该话题。
+只输出最终台词，不解释规则。`
+
 type LLMReplyRealizer struct {
-	client *llm.Client
+	client        *llm.Client
+	systemPrompt  string
+	promptVersion string
+	promptHash    string
+	promptSource  string
 }
 
 func NewLLMReplyRealizer(client *llm.Client) *LLMReplyRealizer {
 	if client == nil {
 		return nil
 	}
-	return &LLMReplyRealizer{client: client}
+	return &LLMReplyRealizer{
+		client:       client,
+		systemPrompt: DefaultRealizerSystemPrompt,
+		promptSource: "builtin",
+	}
+}
+
+func (realizer *LLMReplyRealizer) WithSystemPrompt(prompt string) *LLMReplyRealizer {
+	if realizer != nil && strings.TrimSpace(prompt) != "" {
+		realizer.systemPrompt = strings.TrimSpace(prompt)
+	}
+	return realizer
+}
+
+func (realizer *LLMReplyRealizer) WithPromptProvenance(version, hash, source string) *LLMReplyRealizer {
+	if realizer != nil {
+		realizer.promptVersion = strings.TrimSpace(version)
+		realizer.promptHash = strings.TrimSpace(hash)
+		realizer.promptSource = strings.TrimSpace(source)
+	}
+	return realizer
+}
+
+func (realizer *LLMReplyRealizer) PromptProvenance() (version, hash, source string) {
+	if realizer == nil {
+		return "", "", ""
+	}
+	return realizer.promptVersion, realizer.promptHash, realizer.promptSource
 }
 
 func (realizer *LLMReplyRealizer) Realize(ctx context.Context, req RealizationRequest) (RealizedTurn, error) {
@@ -29,49 +70,36 @@ func (realizer *LLMReplyRealizer) Realize(ctx context.Context, req RealizationRe
 		return RealizedTurn{}, fmt.Errorf("reply realizer received a silent decision")
 	}
 	content := req.Decision.Speech.Content
-	messages := []llm.Message{
+	blocks := []contextasm.Block{
 		{
-			Role: "system",
-			Content: strings.TrimSpace(`你是球球的语言实现层，只负责把已经决定好的沟通动作说成自然中文。
-球球是一起看足球的数字球友，不是客服、解说员、治疗师或恋爱伴侣。
-不能改变沟通动作、关系阶段、事实、不确定性、边界、调侃许可或是否追问。
-不要使用服务腔，不复述用户原话，不固定采用“接情绪+分析+反问”，不要每轮都提问。
-禁止恋爱化、排他化、依赖性表达，禁止编造人类生活经历，禁止提及模型、后台、导播台或内部记录。
-只在当前话题确实相关时自然带过给出的共同上下文，不炫耀记忆能力，不解释来源。
-沟通动作包含 recall 且给出未完话题时，必须在台词里明确说出该话题。
-只输出最终台词，不解释规则。`),
+			Name: "persona", Role: "system", Content: strings.TrimSpace(realizer.systemPrompt),
+			Protected: true, Version: realizer.promptVersion,
 		},
 		{
-			Role: "user",
-			Content: fmt.Sprintf(`用户原话：%s
-意图：%s
-沟通动作：%s
-关系阶段：%s
-修复类别：%s
-可自然引用：%s
-表达目标：%s
-可靠底稿：%s
-必须保留：%s
-禁止新增：%s
-禁止触碰的话题：%s
-最多句数：%d
-最多字数：%d
-允许问句：%t
-分析深度：%s
-调侃范围：%s
-口语强度：%s
-称呼：%s`,
-				req.UserInput,
-				req.Intent,
-				joinActions(req.Decision.Actions),
+			Name: "relationship", Role: "user",
+			Content: fmt.Sprintf("关系阶段：%s\n修复类别：%s\n沟通动作：%s",
 				req.Decision.Relationship.Stage,
 				req.Decision.Relationship.RepairCategory,
-				formatRelationshipMemories(req.Decision.Memories),
-				content.Goal,
+				joinActions(req.Decision.Actions),
+			),
+		},
+		{
+			Name: "memories", Role: "user",
+			Content: fmt.Sprintf("可自然引用：%s", formatRelationshipMemories(req.Decision.Memories)),
+		},
+		{
+			Name: "facts", Role: "user", Protected: true,
+			Content: fmt.Sprintf("可靠底稿：%s\n必须保留：%s\n禁止新增：%s\n禁止触碰的话题：%s",
 				req.ReliableText,
 				strings.Join(content.RequiredAnchors, "；"),
 				strings.Join(content.ForbiddenClaims, "；"),
 				strings.Join(content.ForbiddenTopics, "；"),
+			),
+		},
+		{
+			Name: "content_policy", Role: "user", Protected: true,
+			Content: fmt.Sprintf("表达目标：%s\n最多句数：%d\n最多字数：%d\n允许问句：%t\n分析深度：%s\n调侃范围：%s\n口语强度：%s\n称呼：%s",
+				content.Goal,
 				content.MaxSentences,
 				content.MaxCharacters,
 				content.QuestionAllowed,
@@ -81,6 +109,22 @@ func (realizer *LLMReplyRealizer) Realize(ctx context.Context, req RealizationRe
 				content.Addressing,
 			),
 		},
+		{
+			Name: "user_input", Role: "user", Protected: true,
+			Content: fmt.Sprintf("用户原话：%s\n意图：%s", req.UserInput, req.Intent),
+		},
+	}
+	assembled, err := contextasm.Assemble(blocks, contextasm.Policy{}, contextasm.Provenance{
+		Version: realizer.promptVersion,
+		Hash:    realizer.promptHash,
+		Source:  realizer.promptSource,
+	})
+	if err != nil {
+		return RealizedTurn{}, err
+	}
+	messages := []llm.Message{
+		{Role: "system", Content: assembled.SystemText},
+		{Role: "user", Content: assembled.UserText},
 	}
 	result, err := realizer.client.GenerateWithMessages(ctx, messages, 0.55)
 	if err != nil {
@@ -90,7 +134,8 @@ func (realizer *LLMReplyRealizer) Realize(ctx context.Context, req RealizationRe
 	if text == "" {
 		return RealizedTurn{}, fmt.Errorf("reply realizer returned empty output")
 	}
-	return RealizedTurn{Text: text}, nil
+	snapshot := assembled.Snapshot
+	return RealizedTurn{Text: text, Context: &snapshot}, nil
 }
 
 func formatRelationshipMemories(memories []relationship.RelationshipMemory) string {

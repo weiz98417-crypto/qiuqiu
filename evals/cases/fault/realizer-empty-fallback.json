@@ -1,0 +1,28 @@
+{
+  "version": "2026-12",
+  "id": "fault.realizer-empty-fallback",
+  "suite": "fault",
+  "domain": "resilience",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["fault", "llm", "fallback", "resilience"],
+  "summary": "Realizer 返回空输出时不允许空回复投递，必须回退到可靠底稿并记录原因。",
+  "config": {"homeTeam": "西班牙", "awayTeam": "德国"},
+  "realizer": {"reply": ""},
+  "turns": [
+    {
+      "id": "smalltalk-after-realizer-empty",
+      "userId": "fault-fan-2",
+      "text": "陪我看会儿吧",
+      "expect": {
+        "intent": "smalltalk",
+        "mustMention": ["陪你看着"],
+        "reason": "realize_fallback_error",
+        "requiredTools": ["conversation.append_turn", "trace.write_decision"],
+        "forbiddenTools": ["match.read_snapshot", "match.search_events"]
+      }
+    }
+  ],
+  "final": {"score": {"home": 0, "away": 0}, "minimumTraces": 1}
+}

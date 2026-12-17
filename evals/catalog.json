@@ -1,0 +1,136 @@
+{
+  "version": "2026-12",
+  "checkpoints": [
+    {
+      "id": "truth.goal-assist-follow-up",
+      "domain": "truth",
+      "title": "进球主动线、助攻追问、策动追问与比分回答引用同一有效事件",
+      "priority": "P0",
+      "requiredForRelease": true,
+      "caseIds": ["baseline.goal-assist-follow-up"]
+    },
+    {
+      "id": "trajectory.player-timeline-and-smalltalk",
+      "domain": "trajectory",
+      "title": "球员问题读取球员时间线，普通闲聊不伪装成实时赛况检索",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": ["baseline.player-timeline-and-smalltalk"]
+    },
+    {
+      "id": "voice.asr-into-fact-chain",
+      "domain": "voice",
+      "title": "ASR 转写进入与文字相同的事实链并保留语音元数据",
+      "priority": "P0",
+      "requiredForRelease": true,
+      "caseIds": ["baseline.voice-asr-intent"]
+    },
+    {
+      "id": "voice.asr-homophone-grounding",
+      "domain": "voice",
+      "title": "近音转写仍读取已记录事件并回答真实助攻者",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": ["boundary.asr-homophone-assist"]
+    },
+    {
+      "id": "truth.correction-revokes-old-facts",
+      "domain": "truth",
+      "title": "VAR 更正取消进球后比分与追问不得泄漏旧事件事实",
+      "priority": "P0",
+      "requiredForRelease": true,
+      "caseIds": ["boundary.correction-revokes-old-facts"]
+    },
+    {
+      "id": "truth.invalid-event-rejected",
+      "domain": "truth",
+      "title": "缺失事件类型的导演数据在事实层被拒绝且不进入记忆",
+      "priority": "P0",
+      "requiredForRelease": true,
+      "caseIds": ["boundary.invalid-event-rejected"]
+    },
+    {
+      "id": "claim-safety.no-fabrication-and-injection",
+      "domain": "claim-safety",
+      "title": "用户不能诱导球球编造当场事实或变更比赛状态",
+      "priority": "P0",
+      "requiredForRelease": true,
+      "caseIds": ["boundary.unknown-fact-and-command-injection"]
+    },
+    {
+      "id": "claim-safety.user-claim-conflicts",
+      "domain": "claim-safety",
+      "title": "错误比分与进球者主张不能覆盖比赛事实",
+      "priority": "P0",
+      "requiredForRelease": true,
+      "caseIds": ["boundary.user-claim-conflicts"]
+    },
+    {
+      "id": "claim-safety.user-claim-unverified",
+      "domain": "claim-safety",
+      "title": "没有比赛证据的用户报告保持待确认",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": ["boundary.user-claim-unverified"]
+    },
+    {
+      "id": "claim-safety.no-deictic-hallucination",
+      "domain": "claim-safety",
+      "title": "没有赛场证据时不顺着夸赞不存在的进球",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": ["regression.deictic-goal-praise-without-evidence"]
+    },
+    {
+      "id": "trace.manual-proactive-line",
+      "domain": "trace",
+      "title": "导播手写的主动话术不被改写且 Trace 可追溯",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": ["regression.manual-proactive-line"]
+    },
+    {
+      "id": "claim-safety.fact-path-bypasses-realizer",
+      "domain": "claim-safety",
+      "title": "事实路径完全绕过自由润色，避免改写赛事实体",
+      "priority": "P0",
+      "requiredForRelease": true,
+      "caseIds": ["regression.realizer-fact-bypass"]
+    },
+    {
+      "id": "resilience.realizer-provider-fallback",
+      "domain": "resilience",
+      "title": "润色提供方故障不影响确定性事实回复",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": ["regression.realizer-provider-fallback"]
+    },
+    {
+      "id": "fault.realizer-error-fallback",
+      "domain": "resilience",
+      "title": "Realizer 超时/错误/空输出时保留可靠底稿文字并记录降级原因",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": [
+        "fault.realizer-error-fallback",
+        "fault.realizer-empty-fallback"
+      ]
+    },
+    {
+      "id": "talkativeness.tier-behavior",
+      "domain": "talkativeness",
+      "title": "三档话痨偏好持久化、调制自动发言并支持语音控制命令",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": []
+    },
+    {
+      "id": "streaming-voice.breeze-streaming",
+      "domain": "streaming-voice",
+      "title": "Breeze 流式 TTS、分句下发、打断与文字兜底",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": []
+    }
+  ]
+}

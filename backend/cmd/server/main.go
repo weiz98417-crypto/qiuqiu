@@ -33,6 +33,7 @@ import (
 	"qiuqiu/internal/operatorwrite"
 	"qiuqiu/internal/pipeline"
 	"qiuqiu/internal/privacy"
+	"qiuqiu/internal/promptbundle"
 	"qiuqiu/internal/relationship"
 	"qiuqiu/internal/tts"
 	"qiuqiu/internal/ws"
@@ -356,7 +357,16 @@ func main() {
 	observationResetter, _ := observationCoordinator.(observation.MatchResetter)
 	demoResetter = demoStateResetter{traces: demoResetter, relationships: relationshipResetter, observations: observationResetter}
 	if llmClient != nil {
-		companionAgent.WithRealizer(companion.NewLLMReplyRealizer(llmClient), cfg.CompanionRealizerTimeout())
+		realizer := companion.NewLLMReplyRealizer(llmClient)
+		if bundle := loadRealizerPromptBundle(); bundle != nil {
+			realizer.WithSystemPrompt(bundle.File("realizer_system"))
+			version, hash, source := bundle.Provenance()
+			realizer.WithPromptProvenance(version, hash, source)
+			if source == "fallback" {
+				log.Printf("prompt bundle fallback: %s", bundle.FallbackReason)
+			}
+		}
+		companionAgent.WithRealizer(realizer, cfg.CompanionRealizerTimeout())
 	}
 	if registrar, ok := matchStore.(matchstate.EventObserverRegistrar); ok && observationCoordinator != nil {
 		registrar.SetEventObserver(func(event matchstate.MatchEvent) error {
@@ -384,6 +394,7 @@ func main() {
 		watchSessions.WithStore(deliveryStore)
 	}
 	mux.HandleFunc("/health", hub.HandleHealth)
+	mux.HandleFunc("/ready", handleReadiness(cfg, matchStore, llmClient, asrClient, ttsClient))
 	mux.HandleFunc("/api/sessions/", handleSessionAPI(sessionManager, cfg))
 	mux.HandleFunc("/api/me/", handlePrivacyAPI(sessionManager, cfg, privacyService))
 	mux.HandleFunc("/api/matches/catalog", handleMatchCatalog(matchStore, cfg))
@@ -580,6 +591,7 @@ func main() {
 							Snapshot:              snapshot,
 							OutputAllowed:         allowed,
 							Critical:              critical,
+							Manual:                hasEventTag(ev, "proactive=manual"),
 							UserSpeaking:          userSpeaking.Load() || userTurnActive.Load(),
 							NormalCooldownSeconds: policy.CooldownSeconds,
 							Now:                   now,
@@ -686,6 +698,13 @@ func main() {
 				}
 				if result.ASRError != "" {
 					writer.SendJSON(map[string]interface{}{"type": "voice_status", "state": "text_fallback", "reason": result.ASRError})
+				}
+				if result.Trace.TalkativenessChanged && result.Trace.Talkativeness != "" {
+					writer.SendJSON(map[string]interface{}{
+						"type":          "preferences",
+						"talkativeness": result.Trace.Talkativeness,
+						"source":        "control_command",
+					})
 				}
 				if strings.TrimSpace(result.Reply) == "" {
 					cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -858,6 +877,39 @@ func main() {
 						"expression": "listening",
 					})
 
+				case "set_preferences":
+					userID, identityMatches := connectionUserID(identity, cfg, str(req, "userId"))
+					if !identityMatches {
+						writer.SendJSON(map[string]string{"type": "auth_error", "reason": "user identity does not match session"})
+						return
+					}
+					if userID == "" {
+						writer.SendJSON(map[string]interface{}{"type": "preferences", "talkativeness": "normal", "source": "guest"})
+						continue
+					}
+					level := strings.TrimSpace(str(req, "talkativeness"))
+					decision, prefErr := companionAgent.SetTalkativenessPreference(
+						connectionCtx,
+						fmt.Sprintf("preferences:%s:%s:%d", userID, matchIDStr, time.Now().UnixNano()),
+						userID,
+						matchIDStr,
+						"set",
+						level,
+						time.Now().UTC(),
+					)
+					if prefErr != nil {
+						log.Printf("set preferences error: %v", prefErr)
+						continue
+					}
+					effective := decision.Relationship.Talkativeness
+					if effective == "" {
+						effective = "normal"
+					}
+					writer.SendJSON(map[string]interface{}{
+						"type":          "preferences",
+						"talkativeness": effective,
+						"source":        "client",
+					})
 				case "user_speech":
 					text := str(req, "text")
 					audioB64 := str(req, "audio")
@@ -872,6 +924,23 @@ func main() {
 					}
 					generatedSignalID := fmt.Sprintf("turn_%s_%d", userID, time.Now().UnixNano())
 					turnSignalID := stableSignalID(str(req, "signalId"), generatedSignalID)
+					if level := strings.TrimSpace(str(req, "talkativeness")); level != "" {
+						if decision, prefErr := companionAgent.SetTalkativenessPreference(
+							connectionCtx,
+							turnSignalID+":preferences",
+							userID,
+							matchIDStr,
+							"set",
+							level,
+							time.Now().UTC(),
+						); prefErr == nil {
+							writer.SendJSON(map[string]interface{}{
+								"type":          "preferences",
+								"talkativeness": decision.Relationship.Talkativeness,
+								"source":        "client",
+							})
+						}
+					}
 					submitUserTurn(userID, text, audioB64, turnSignalID, "", strings.TrimSpace(str(req, "timezone")))
 				case "asr_start":
 					userID, identityMatches := connectionUserID(identity, cfg, str(req, "userId"))
@@ -882,6 +951,23 @@ func main() {
 					utteranceID := strings.TrimSpace(str(req, "utteranceId"))
 					generatedSignalID := fmt.Sprintf("turn_%s_%d", userID, time.Now().UnixNano())
 					signalID := stableSignalID(str(req, "signalId"), generatedSignalID)
+					if level := strings.TrimSpace(str(req, "talkativeness")); level != "" && userID != "" {
+						if decision, prefErr := companionAgent.SetTalkativenessPreference(
+							connectionCtx,
+							signalID+":preferences",
+							userID,
+							matchIDStr,
+							"set",
+							level,
+							time.Now().UTC(),
+						); prefErr == nil {
+							writer.SendJSON(map[string]interface{}{
+								"type":          "preferences",
+								"talkativeness": decision.Relationship.Talkativeness,
+								"source":        "client",
+							})
+						}
+					}
 					if err := validateTranscriptionStart(req); err != nil {
 						writer.SendJSON(transcriptErrorMessage(utteranceID, err, false))
 						continue
@@ -979,17 +1065,33 @@ func main() {
 
 	addr := ":" + cfg.Port
 	log.Printf("qiuqiu server starting on %s", addr)
-	if err := newHTTPServer(addr, mux).ListenAndServe(); err != nil {
+	if err := serveWithGracefulShutdown(newHTTPServer(addr, mux), 10*time.Second); err != nil {
 		log.Fatalf("server: %v", err)
 	}
+}
+
+func loadRealizerPromptBundle() *promptbundle.Bundle {
+	fallback := map[string]string{"realizer_system": companion.DefaultRealizerSystemPrompt}
+	for _, path := range []string{filepath.Join("prompts", "v1.0"), filepath.Join("..", "prompts", "v1.0")} {
+		bundle, err := promptbundle.Load(path, fallback)
+		if err == nil {
+			return bundle
+		}
+	}
+	return nil
 }
 
 func configuredSpeechSynthesizer(cfg *config.Config) speechSynthesizer {
 	if cfg == nil {
 		return nil
 	}
-	if cfg.MiMoAPIKey != "" {
-		return tts.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-tts").WithVoice(cfg.MiMoVoice)
+	if strings.TrimSpace(cfg.BreezeAPIKey) != "" {
+		return tts.NewClient(cfg.BreezeAPIKey).
+			WithBaseURL(cfg.BreezeBaseURL).
+			WithModel(cfg.BreezeTTSModel).
+			WithLanguage(cfg.BreezeTTSLanguage).
+			WithVoice(cfg.BreezeTTSVoice).
+			WithMaxConcurrency(cfg.BreezeMaxConcurrency)
 	}
 	if strings.EqualFold(cfg.Environment, "development") && strings.TrimSpace(os.Getenv("QIUQIU_RUNTIME_TTS")) == "1" {
 		return tts.NewMockClient([]byte("qiuqiu-runtime-eval-audio"))

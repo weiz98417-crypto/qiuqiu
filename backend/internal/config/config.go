@@ -25,7 +25,12 @@ type Config struct {
 	MiMoAPIKey                     string
 	MiMoBaseURL                    string
 	MiMoModel                      string
-	MiMoVoice                      string
+	BreezeAPIKey                   string
+	BreezeBaseURL                  string
+	BreezeTTSModel                 string
+	BreezeTTSLanguage              string
+	BreezeTTSVoice                 string
+	BreezeMaxConcurrency           int
 	CompanionRealizerTimeoutMS     int
 	APISportsAPIKey                string
 	APISportsBaseURL               string
@@ -61,7 +66,12 @@ func Load() *Config {
 		MiMoAPIKey:                     getEnv("MIMO_API_KEY", ""),
 		MiMoBaseURL:                    getEnv("MIMO_BASE_URL", "https://api.xiaomimimo.com/v1"),
 		MiMoModel:                      getEnv("MIMO_MODEL", "mimo-v2.5-pro"),
-		MiMoVoice:                      getEnv("MIMO_VOICE", "冰糖"),
+		BreezeAPIKey:                   strings.TrimSpace(os.Getenv("BREEZE_API_KEY")),
+		BreezeBaseURL:                  getEnv("BREEZE_BASE_URL", "https://api.breeze.blue"),
+		BreezeTTSModel:                 getEnv("BREEZE_TTS_MODEL", "breeze-tts-2"),
+		BreezeTTSLanguage:              getEnv("BREEZE_TTS_LANGUAGE", "zh"),
+		BreezeTTSVoice:                 getEnv("BREEZE_TTS_VOICE", "voc_d7fhsuhdaptx"),
+		BreezeMaxConcurrency:           getEnvInt("BREEZE_MAX_CONCURRENCY", 2),
 		CompanionRealizerTimeoutMS:     getEnvInt("COMPANION_REALIZER_TIMEOUT_MS", 5000),
 		APISportsAPIKey:                strings.TrimSpace(os.Getenv("APISPORTS_API_KEY")),
 		APISportsBaseURL:               getEnv("APISPORTS_BASE_URL", "https://v3.football.api-sports.io"),

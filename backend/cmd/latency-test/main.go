@@ -28,9 +28,16 @@ func main() {
 	if cfg.MiMoAPIKey == "" {
 		log.Fatal("MIMO_API_KEY not set")
 	}
+	if cfg.BreezeAPIKey == "" {
+		log.Fatal("BREEZE_API_KEY not set")
+	}
 
 	llmClient := llm.NewClient(cfg.MiMoBaseURL, cfg.MiMoAPIKey, cfg.MiMoModel)
-	ttsClient := tts.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-tts").WithVoice(cfg.MiMoVoice)
+	ttsClient := tts.NewClient(cfg.BreezeAPIKey).
+		WithBaseURL(cfg.BreezeBaseURL).
+		WithModel(cfg.BreezeTTSModel).
+		WithLanguage(cfg.BreezeTTSLanguage).
+		WithVoice(cfg.BreezeTTSVoice)
 
 	var records []LatencyRecord
 	ctx := context.Background()
@@ -55,7 +62,7 @@ func main() {
 
 			// TTS call
 			if ttsClient != nil {
-				ttsResult, err := ttsClient.Synthesize(ctx, rec.Text, "cgSgspJ2msm6clMCkdW9") // Bella — premade voice, free tier OK
+				ttsResult, err := ttsClient.Synthesize(ctx, rec.Text, "")
 				if err != nil {
 					rec.Err = fmt.Errorf("tts: %w", err)
 					fmt.Printf("TTS FAIL: %v", err)

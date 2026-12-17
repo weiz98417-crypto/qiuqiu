@@ -1,3 +1,6 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 const key = process.env.MIMO_API_KEY;
 if (!key) {
   console.error(JSON.stringify({ ok: false, error: 'MIMO_API_KEY is required' }, null, 2));
@@ -62,10 +65,16 @@ const expectedAnchors = ['法比安', '亚马尔'];
 const matchedAnchors = expectedAnchors.filter((anchor) => recognized.includes(anchor));
 const acceptable = asr.ok && matchedAnchors.length >= 1;
 
-console.log(JSON.stringify({
+const summary = {
   ok: acceptable,
+  createdAt: new Date().toISOString(),
   tts: { status: tts.status, ms: tts.ms, audioBytes },
   asr: { status: asr.status, ms: asr.ms, text: recognized, matchedAnchors },
-}, null, 2));
+};
+console.log(JSON.stringify(summary, null, 2));
+if (process.env.QIUQIU_EVAL_ARTIFACT_DIR) {
+  await mkdir(process.env.QIUQIU_EVAL_ARTIFACT_DIR, { recursive: true });
+  await writeFile(join(process.env.QIUQIU_EVAL_ARTIFACT_DIR, 'real-smoke.json'), `${JSON.stringify(summary, null, 2)}\n`);
+}
 
 if (!acceptable) process.exit(1);

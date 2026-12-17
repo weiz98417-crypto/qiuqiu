@@ -1,13 +1,38 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backendDir, repoRoot, runCommand, startEvalBackend } from './backend.mjs';
+import { redactObject } from './redact.mjs';
 
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const args = new Set(argv);
 const tier = valueAfter('--tier') || 'pr';
 const skipBrowser = args.has('--skip-browser');
+const realRequested = process.env.QIUQIU_EVAL_REAL_PROVIDER === '1';
+const realConfirmed = args.has('--confirm-real') || process.env.QIUQIU_EVAL_REAL_CONFIRM === '1';
 
-if (tier === 'release') await loadMiMoKeyFromProjectEnv();
-const evalEnvironment = tier === 'release'
+const realCaps = {
+  maxCases: positiveInt(process.env.QIUQIU_EVAL_REAL_MAX_CASES, 5),
+  maxTrials: positiveInt(process.env.QIUQIU_EVAL_REAL_MAX_TRIALS, 1),
+  budgetUsd: positiveNumber(process.env.QIUQIU_EVAL_REAL_BUDGET_USD, 2),
+};
+const realEnabled = realRequested && realConfirmed;
+const realPlan = {
+  tier,
+  requested: realRequested,
+  confirmed: realConfirmed,
+  enabled: realEnabled,
+  plannedCases: realEnabled ? 1 : 0,
+  plannedTrials: realEnabled ? 1 : 0,
+  ...realCaps,
+};
+
+if (tier === 'release' && realEnabled) {
+  await loadKeyFromProjectEnv('MIMO_API_KEY');
+  validateRealPlan();
+}
+const realProvider = tier === 'release' && realEnabled;
+
+const evalEnvironment = realProvider
   ? { ...process.env }
   : {
       ...process.env,
@@ -15,10 +40,15 @@ const evalEnvironment = tier === 'release'
       MIMO_API_KEY: '',
       ELEVENLABS_API_KEY: '',
       APISPORTS_API_KEY: '',
+      BREEZE_API_KEY: '',
     };
 
+await writePlanArtifact();
+await runCommand(process.execPath, ['--test', join('scripts', 'evals', 'redact.test.mjs')], { cwd: repoRoot, env: evalEnvironment });
+
+const gateMode = tier === 'release' ? 'full' : 'executable';
 await runCommand('go', ['test', './...'], { cwd: backendDir, env: evalEnvironment });
-await runCommand('go', ['run', './cmd/evals', '-suite', 'all', '-out', '../artifacts/evals/offline.json'], { cwd: backendDir, env: evalEnvironment });
+await runCommand('go', ['run', './cmd/evals', '-suite', 'all', '-gate', gateMode, '-out', '../artifacts/evals/offline.json'], { cwd: backendDir, env: evalEnvironment });
 await runCommand('node', [join('scripts', 'voice-ui-smoke.mjs')], { cwd: repoRoot, env: evalEnvironment });
 
 if (tier !== 'offline') {
@@ -55,15 +85,48 @@ if (tier !== 'offline') {
 }
 
 if (tier === 'release') {
-  if (!process.env.MIMO_API_KEY) throw new Error('release evals require MIMO_API_KEY in the environment');
-  await runCommand('node', [join('scripts', 'mimo-voice-smoke.mjs')], { cwd: repoRoot, env: evalEnvironment });
+  if (realEnabled) {
+    await runCommand('node', [join('scripts', 'mimo-voice-smoke.mjs')], {
+      cwd: repoRoot,
+      env: { ...evalEnvironment, QIUQIU_EVAL_ARTIFACT_DIR: join(repoRoot, 'artifacts', 'evals') },
+    });
+  } else {
+    console.log('release evals: real-provider smoke skipped (set QIUQIU_EVAL_REAL_PROVIDER=1 and pass --confirm-real to enable)');
+  }
 }
 
 if (tier === 'nightly') {
   await runCommand('go', ['test', './internal/companion', '-run', '^$', '-bench', '^BenchmarkEvalCompanionRecentEventAnswer$', '-benchmem', '-count=3'], { cwd: backendDir, env: evalEnvironment });
   if (process.env.DATABASE_URL) {
-    await runCommand('go', ['test', './internal/matchstate', './internal/companion', '-run', 'Postgres', '-count=1'], { cwd: backendDir, env: evalEnvironment });
+    await runCommand('go', ['test', './internal/matchstate', './internal/companion', './internal/relationship', './internal/privacy', './internal/operatorwrite', '-run', 'Postgres', '-count=1'], { cwd: backendDir, env: evalEnvironment });
+  } else {
+    console.log('nightly evals: PostgreSQL integration blocked (DATABASE_URL not set)');
   }
+}
+
+function validateRealPlan() {
+  if (!realRequested || !realConfirmed) throw new Error('real-provider evals require QIUQIU_EVAL_REAL_PROVIDER=1 and --confirm-real');
+  if (realPlan.budgetUsd <= 0) throw new Error('real-provider eval budget must be greater than 0');
+  if (realPlan.maxCases < realPlan.plannedCases || realPlan.maxTrials < realPlan.plannedTrials) {
+    throw new Error(`real-provider eval plan exceeds configured caps: ${JSON.stringify(realPlan)}`);
+  }
+  if (!process.env.MIMO_API_KEY) throw new Error('real-provider evals require MIMO_API_KEY');
+}
+
+async function writePlanArtifact() {
+  const directory = join(repoRoot, 'artifacts', 'evals');
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'real-plan.json'), `${JSON.stringify(redactObject(realPlan), null, 2)}\n`);
+}
+
+function positiveInt(value, fallback) {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function positiveNumber(value, fallback) {
+  const parsed = Number.parseFloat(value ?? '');
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function valueAfter(name) {
@@ -71,13 +134,14 @@ function valueAfter(name) {
   return index >= 0 ? process.argv[index + 1] : '';
 }
 
-async function loadMiMoKeyFromProjectEnv() {
-  if (process.env.MIMO_API_KEY) return;
+async function loadKeyFromProjectEnv(name) {
+  if (process.env[name]) return;
   try {
     const envFile = await readFile(join(backendDir, '.env'), 'utf8');
-    const match = envFile.match(/^MIMO_API_KEY\s*=\s*(.+)$/m);
+    const safeName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = envFile.match(new RegExp(`^${safeName}\\s*=\\s*(.+)$`, 'm'));
     const value = match?.[1]?.trim().replace(/^['"]|['"]$/g, '');
-    if (value) process.env.MIMO_API_KEY = value;
+    if (value) process.env[name] = value;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }

@@ -74,7 +74,8 @@ cp backend/.env.example .env
 #   - SESSION_SIGNING_KEY: 至少 32 位的用户会话签名密钥（生产环境必填）
 #   - ALLOWED_ORIGINS: 用户端和企业控制台的 HTTPS 来源
 #   - POSTGRES_PASSWORD: 独立的数据库强密码
-#   - MIMO_API_KEY: 对话、语音识别与语音合成统一密钥
+#   - MIMO_API_KEY: 对话与语音识别（LLM/ASR）密钥
+#   - BREEZE_API_KEY: BreezeBlue TTS 语音合成密钥（缺失时自动文字兜底）
 #   - PENDING_OBSERVATION_COORDINATION: 直播延迟事实协调开关（默认 true）
 #   - FACT_LEDGER_PUBLIC_READS: 事实账本公共读路径开关（默认 true；设为 false 回退旧投影）
 
@@ -111,20 +112,20 @@ flutter run \
 2. **ASR (Automatic Speech Recognition)** — 将语音转为文字
 3. **事件引擎 (Event Engine)** — 融合比赛上下文和用户输入
 4. **LLM 生成** — 调用 MiMo 生成自然的陪看回应
-5. **TTS 合成** — 通过 MiMo 将文字转为语音
+5. **TTS 合成** — 通过 BreezeBlue 将文字转为语音（支持流式 PCM 与词时间戳；失败/未配置时保留文字）
 6. **表情动作** — 根据对话内容触发 Live2D 表情和动作
 
 ## 话痨调节
 
-通过 `talkativeness` 参数控制球球的主动说话频率：
+通过 `talkativeness` 三档偏好控制球球的主动说话频率（跨比赛保存在用户关系偏好中，默认 `normal`）：
 
-| 等级 | 说明 |
+| 档位 | 说明 |
 |------|------|
-| 0 | 安静模式 — 只在被叫时回应 |
-| 1-3 | 克制 — 关键事件时说话 |
-| 4-6 | 正常 — 重要事件和间歇闲聊 |
-| 7-9 | 活泼 — 频繁互动和吐槽 |
-| 10 | 话痨 — 几乎不间断评论 |
+| `quiet` | 安静 — 只保留关键比赛事件、对用户的直接回复和导播手动台词；普通自动比赛反应静默 |
+| `normal` | 正常 — 保持现有自动化策略与冷却（默认 90 秒） |
+| `active` | 热闹 — 在导播允许的事件类型内，普通比赛事件冷却缩短为基础冷却的一半（最低 8 秒） |
+
+用户可以在设置中选择档位，也可以直接说“少说点 / 安静点”“多说说 / 热闹点”或“安静模式 / 正常模式 / 活跃模式”调整；档位不会绕过导播的自动化暂停、事件白名单或用户边界。客户端通过 WebSocket `set_preferences` 同步，服务端通过 `preferences` 消息确认并回传生效档位。
 
 ## 核心可信链改造方案
 

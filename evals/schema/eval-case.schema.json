@@ -4,12 +4,24 @@
   "type": "object",
   "required": ["version", "id", "suite", "summary", "config"],
   "properties": {
-    "version": {"const": "2026-07"},
-    "id": {"type": "string", "pattern": "^(baseline|boundary|regression)\\.[a-z0-9-]+$"},
-    "suite": {"enum": ["baseline", "boundary", "regression"]},
+    "version": {"enum": ["2026-07", "2026-12"]},
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z0-9-]+$"},
+    "suite": {"enum": ["baseline", "boundary", "regression", "fault", "recovery", "contract"]},
+    "domain": {"type": "string"},
+    "priority": {"enum": ["P0", "P1", "P2"]},
+    "owner": {"type": "string"},
+    "trials": {"type": "integer", "minimum": 0, "maximum": 3},
     "tags": {"type": "array", "items": {"type": "string"}},
     "summary": {"type": "string"},
     "config": {"type": "object", "required": ["homeTeam", "awayTeam"]},
+    "realizer": {
+      "type": "object",
+      "properties": {
+        "reply": {"type": "string"},
+        "error": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
     "events": {"type": "array"},
     "turns": {"type": "array"},
     "final": {"type": "object"}

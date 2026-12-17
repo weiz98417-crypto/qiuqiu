@@ -1,0 +1,57 @@
+name: Release Evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_real:
+        description: Explicitly confirm real provider smoke (requires secrets and budget)
+        type: boolean
+        default: false
+      budget_usd:
+        description: Maximum real-provider evaluation budget in USD
+        type: string
+        default: '2'
+
+jobs:
+  release-evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: qiuqiu
+          POSTGRES_PASSWORD: qiuqiu
+          POSTGRES_DB: qiuqiu
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qiuqiu -d qiuqiu"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://qiuqiu:qiuqiu@localhost:5432/qiuqiu?sslmode=disable
+      QIUQIU_EVAL_REAL_PROVIDER: ${{ inputs.confirm_real && '1' || '0' }}
+      QIUQIU_EVAL_REAL_CONFIRM: ${{ inputs.confirm_real && '1' || '0' }}
+      MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
+      BREEZE_API_KEY: ${{ secrets.BREEZE_API_KEY }}
+      QIUQIU_EVAL_REAL_BUDGET_USD: ${{ inputs.budget_usd }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/evals/run.mjs --tier release ${{ inputs.confirm_real && '--confirm-real' || '' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qiuqiu-release-eval-artifacts
+          path: artifacts/evals/
+          if-no-files-found: ignore

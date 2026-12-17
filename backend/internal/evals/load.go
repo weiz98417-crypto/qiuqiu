@@ -6,9 +6,21 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
+
+var caseIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*\.[a-z0-9-]+$`)
+
+var allowedSuites = map[string]bool{
+	"baseline":  true,
+	"boundary":  true,
+	"regression": true,
+	"fault":     true,
+	"recovery":  true,
+	"contract":  true,
+}
 
 func LoadCases(root string) ([]Case, error) {
 	var cases []Case
@@ -46,14 +58,20 @@ func LoadCases(root string) ([]Case, error) {
 }
 
 func (evalCase Case) Validate() error {
-	if evalCase.Version != SchemaVersion {
-		return fmt.Errorf("version must be %q", SchemaVersion)
+	if evalCase.Version != SchemaVersion && evalCase.Version != LegacySchemaVersion {
+		return fmt.Errorf("version must be %q or legacy %q", SchemaVersion, LegacySchemaVersion)
 	}
-	if strings.TrimSpace(evalCase.ID) == "" {
-		return fmt.Errorf("id is required")
+	if !caseIDPattern.MatchString(strings.TrimSpace(evalCase.ID)) {
+		return fmt.Errorf("id must be a kebab-case suite.name identifier")
 	}
-	if evalCase.Suite != "baseline" && evalCase.Suite != "boundary" && evalCase.Suite != "regression" {
-		return fmt.Errorf("suite must be baseline, boundary, or regression")
+	if !allowedSuites[evalCase.Suite] {
+		return fmt.Errorf("suite must be one of baseline, boundary, regression, fault, recovery, contract")
+	}
+	if priority := strings.TrimSpace(evalCase.Priority); priority != "" && priority != "P0" && priority != "P1" && priority != "P2" {
+		return fmt.Errorf("priority must be P0, P1, or P2")
+	}
+	if evalCase.Trials < 0 || evalCase.Trials > 3 {
+		return fmt.Errorf("trials must be between 1 and 3 (0 means default 1)")
 	}
 	if strings.TrimSpace(evalCase.Config.HomeTeam) == "" || strings.TrimSpace(evalCase.Config.AwayTeam) == "" {
 		return fmt.Errorf("config homeTeam and awayTeam are required")

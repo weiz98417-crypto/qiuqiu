@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"qiuqiu/internal/contextasm"
 	"qiuqiu/internal/interaction"
 	"qiuqiu/internal/matchstate"
 	"qiuqiu/internal/observation"
@@ -153,6 +154,7 @@ type MatchEventRequest struct {
 	Snapshot              matchstate.Snapshot
 	OutputAllowed         bool
 	Critical              bool
+	Manual                bool
 	UserSpeaking          bool
 	NormalCooldownSeconds int
 	Now                   time.Time
@@ -187,6 +189,12 @@ type Trace struct {
 	Observation           *observation.PendingObservation `json:"observation,omitempty"`
 	ObservationResolution *observation.Resolution         `json:"observationResolution,omitempty"`
 	RelationshipDecision  *relationship.Decision          `json:"relationshipDecision,omitempty"`
+	Talkativeness         string                          `json:"talkativeness,omitempty"`
+	TalkativenessChanged  bool                            `json:"talkativenessChanged,omitempty"`
+	PromptVersion         string                          `json:"promptVersion,omitempty"`
+	PromptHash            string                          `json:"promptHash,omitempty"`
+	PromptSource          string                          `json:"promptSource,omitempty"`
+	ContextSnapshot       *contextasm.Snapshot            `json:"contextSnapshot,omitempty"`
 	CreatedAt             time.Time                       `json:"createdAt"`
 }
 
@@ -293,11 +301,16 @@ type RealizationRequest struct {
 }
 
 type RealizedTurn struct {
-	Text string
+	Text    string
+	Context *contextasm.Snapshot
 }
 
 type ReplyRealizer interface {
 	Realize(ctx context.Context, req RealizationRequest) (RealizedTurn, error)
+}
+
+type realizerPromptProvider interface {
+	PromptProvenance() (version, hash, source string)
 }
 
 type MemoryTools interface {
@@ -946,7 +959,27 @@ func (a *Agent) HandleBoundaryRequest(ctx context.Context, req AgentBoundaryRequ
 		requiredAnchors = compactAnchors(player)
 		requiredAnchors = append(requiredAnchors, anchorsForEvents(events, trace.RetrievedEvent, reply)...)
 	case IntentControlCommand:
-		reply = "收到，我会少说一点，关键变化再提醒你。"
+		reply = "收到，我会少说一点，注意节奏。"
+		if action, target, recognized := classifyTalkativenessCommand(req.Text); recognized {
+			prefNow := req.Now
+			if prefNow.IsZero() {
+				prefNow = time.Now().UTC()
+			}
+			baseSignalID := strings.TrimSpace(req.SignalID)
+			if baseSignalID == "" {
+				baseSignalID = "turn:" + trace.ID
+			}
+			if decision, err := a.SetTalkativenessPreference(ctx, baseSignalID+":preferences", req.UserID, req.MatchID, action, target, prefNow); err == nil {
+				effective := relationship.NormalizeTalkativeness(decision.Relationship.Talkativeness)
+				trace.Talkativeness = effective
+				trace.TalkativenessChanged = relationshipDecisionHasReason(decision, "talkativeness_preference_recorded")
+				trace.Reason = "talkativeness_control_" + action
+				trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "relationship.set_talkativeness", Args: map[string]string{
+					"action": action, "level": effective, "reason": strings.Join(decision.ReasonCodes, ","),
+				}})
+				reply = talkativenessConfirmation(effective)
+			}
+		}
 	case IntentSchedule:
 		allowRealize = false
 		deterministicReason = "schedule_policy"
@@ -1072,6 +1105,9 @@ func (a *Agent) HandleBoundaryRequest(ctx context.Context, req AgentBoundaryRequ
 	if decision != nil {
 		decision.UsedMemoryIDs = relationshipMemoryIDsUsedByReply(reply, *decision)
 		trace.RelationshipDecision = decision
+		if effective := relationship.NormalizeTalkativeness(decision.Relationship.Talkativeness); effective != "" {
+			trace.Talkativeness = effective
+		}
 	}
 	trace.Output = reply
 	trace.LatencyMS = int(time.Since(start).Milliseconds())
@@ -1538,6 +1574,7 @@ func (a *Agent) handleMatchEvent(ctx context.Context, req MatchEventRequest) (Pr
 		req.Event,
 		req.OutputAllowed,
 		req.Critical,
+		req.Manual,
 		req.UserSpeaking,
 		req.NormalCooldownSeconds,
 		req.Now,
@@ -1552,6 +1589,7 @@ func (a *Agent) handleMatchEvent(ctx context.Context, req MatchEventRequest) (Pr
 	}
 	if decision.ID != "" {
 		trace.RelationshipDecision = &decision
+		trace.Talkativeness = relationship.NormalizeTalkativeness(decision.Relationship.Talkativeness)
 		trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "relationship.apply", Args: map[string]string{"status": "ok", "decisionId": decision.ID}})
 	} else {
 		trace.Reason = "operator_event_proactive_line"
@@ -1567,8 +1605,11 @@ func (a *Agent) handleMatchEvent(ctx context.Context, req MatchEventRequest) (Pr
 		}
 	} else if trace.Reason != "critical_fact_refresh_limit" {
 		trace.Reason = "relationship_match_observed_silent"
+		if decision.ID != "" && relationshipDecisionHasReason(decision, "talkativeness_quiet") {
+			trace.Reason = "talkativeness_quiet"
+		}
 		trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{
-			"eventId": req.Event.ID, "deliveryKey": deliveryKey, "eventType": req.Event.EventType, "mode": "silence",
+			"eventId": req.Event.ID, "deliveryKey": deliveryKey, "eventType": req.Event.EventType, "mode": "silence", "reason": trace.Reason,
 		}})
 	}
 	trace.Output = reply
@@ -1588,7 +1629,7 @@ func (a *Agent) handleMatchEvent(ctx context.Context, req MatchEventRequest) (Pr
 	}, nil
 }
 
-func (a *Agent) observeMatchEvent(ctx context.Context, userID string, ev matchstate.MatchEvent, outputAllowed, critical, userSpeaking bool, normalCooldownSeconds int, now time.Time) (relationship.Decision, error) {
+func (a *Agent) observeMatchEvent(ctx context.Context, userID string, ev matchstate.MatchEvent, outputAllowed, critical, manual, userSpeaking bool, normalCooldownSeconds int, now time.Time) (relationship.Decision, error) {
 	if a == nil || a.director == nil {
 		return relationship.Decision{}, nil
 	}
@@ -1613,6 +1654,7 @@ func (a *Agent) observeMatchEvent(ctx context.Context, userID string, ev matchst
 			Confirmed:             ev.Confirmed,
 			OutputAllowed:         outputAllowed,
 			Critical:              critical,
+			Manual:                manual,
 			UserSpeaking:          userSpeaking,
 			NormalCooldownSeconds: normalCooldownSeconds,
 			Description:           ev.Description,
@@ -1794,6 +1836,9 @@ func Classify(text string) Intent {
 	}
 	if scoreClaimPattern.FindStringSubmatch(lower) != nil && containsAny(lower, "吗", "么", "是不是", "?", "？") {
 		return IntentMatchStatus
+	}
+	if _, _, ok := classifyTalkativenessCommand(trimmed); ok {
+		return IntentControlCommand
 	}
 	if containsAny(lower, "别说", "少说", "闭嘴", "安静", "别播报") {
 		return IntentControlCommand
@@ -2544,6 +2589,12 @@ func (a *Agent) realizeReply(ctx context.Context, req AgentBoundaryRequest, inte
 	if a.realizer == nil {
 		return reliable
 	}
+	if trace != nil {
+		if provider, ok := a.realizer.(realizerPromptProvider); ok {
+			version, hash, source := provider.PromptProvenance()
+			trace.PromptVersion, trace.PromptHash, trace.PromptSource = version, hash, source
+		}
+	}
 	realizeCtx, cancel := context.WithTimeout(ctx, a.realizeTimeout)
 	defer cancel()
 	factMode := relationship.FactModeNone
@@ -2569,6 +2620,9 @@ func (a *Agent) realizeReply(ctx context.Context, req AgentBoundaryRequest, inte
 		Decision:     decision,
 		ReliableText: reliable,
 	})
+	if err == nil && trace != nil && realized.Context != nil {
+		trace.ContextSnapshot = realized.Context
+	}
 	if err != nil || strings.TrimSpace(realized.Text) == "" {
 		if err != nil {
 			trace.Error = strings.TrimSpace(err.Error())

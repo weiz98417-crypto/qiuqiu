@@ -17,6 +17,7 @@ func normalizeStateBundle(state *StateBundle, userID, matchID string) {
 	if state.Relationship.Preferences.InitiativeMode == "" {
 		state.Relationship.Preferences.InitiativeMode = "natural"
 	}
+	state.Relationship.Preferences.Talkativeness = NormalizeTalkativeness(state.Relationship.Preferences.Talkativeness)
 	if state.Relationship.Preferences.AnalysisAppetite == "" {
 		state.Relationship.Preferences.AnalysisAppetite = "brief"
 	}
@@ -54,6 +55,16 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		}
 		return nil, []string{"delivery_result_recorded"}
 	}
+	if signal.Kind == SignalPreferencesUpdated {
+		action, target := "", ""
+		if signal.Preferences != nil {
+			action = signal.Preferences.Action
+			target = signal.Preferences.Talkativeness
+		}
+		effective, reason := nextTalkativeness(state.Relationship.Preferences.Talkativeness, action, target)
+		state.Relationship.Preferences.Talkativeness = effective
+		return nil, []string{reason}
+	}
 	if signal.Kind == SignalSessionOpened {
 		if state.Relationship.FirstMetAt == nil {
 			firstMetAt := now
@@ -73,6 +84,10 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		if !signal.Match.OutputAllowed {
 			return []CommunicationAct{ActSilence}, []string{"match_event_observed_output_disabled"}
 		}
+		talkativeness := NormalizeTalkativeness(state.Relationship.Preferences.Talkativeness)
+		if talkativeness == TalkativenessQuiet && !signal.Match.Critical && !signal.Match.Manual {
+			return []CommunicationAct{ActSilence}, []string{"talkativeness_quiet"}
+		}
 		if state.Match.Initiative.Mode == "" {
 			state.Match.Initiative.Mode = "natural"
 		}
@@ -80,8 +95,18 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		if signal.Match.NormalCooldownSeconds > 0 {
 			cooldown = time.Duration(signal.Match.NormalCooldownSeconds) * time.Second
 		}
+		if talkativeness == TalkativenessActive {
+			cooldown = cooldown / 2
+			if cooldown < 8*time.Second {
+				cooldown = 8 * time.Second
+			}
+		}
 		if !signal.Match.Critical && state.Match.Initiative.LastNormalAt != nil && now.Sub(*state.Match.Initiative.LastNormalAt) < cooldown {
-			return []CommunicationAct{ActSilence}, []string{"natural_initiative_cooldown"}
+			reasons := []string{"natural_initiative_cooldown"}
+			if talkativeness == TalkativenessActive {
+				reasons = append(reasons, "talkativeness_active_cooldown")
+			}
+			return []CommunicationAct{ActSilence}, reasons
 		}
 		if signal.Match.Critical {
 			observedAt := now
@@ -90,7 +115,11 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 			observedAt := now
 			state.Match.Initiative.LastNormalAt = &observedAt
 		}
-		return []CommunicationAct{ActReact}, []string{"match_event_affect_updated"}
+		reasons := []string{"match_event_affect_updated"}
+		if talkativeness == TalkativenessActive {
+			reasons = append(reasons, "talkativeness_active_cooldown")
+		}
+		return []CommunicationAct{ActReact}, reasons
 	}
 	if signal.Kind != SignalUserTurn || signal.User == nil {
 		return nil, nil

@@ -79,6 +79,7 @@ class _MatchScreenState extends State<MatchScreen> {
   Timer? _presentationReturnTimer;
   Timer? _clockTicker;
   String _deviceId = '';
+  String? _lastSentTalkativeness;
 
   bool get _continuousEnabled => _profile.continuousConversation;
   bool get _insideMatch =>
@@ -272,6 +273,7 @@ class _MatchScreenState extends State<MatchScreen> {
   void _handleSocketStatus(SocketStatus status) {
     if (!mounted) return;
     if (status != SocketStatus.connected) {
+      _lastSentTalkativeness = null;
       for (final fallback in _streamingTranscription.cancelAll(_socket.send)) {
         _sessionController.queueReconnectVoiceFallback(
           ReconnectVoiceFallback(
@@ -287,10 +289,38 @@ class _MatchScreenState extends State<MatchScreen> {
     ));
     _runSessionCommands();
     if (status == SocketStatus.connected) {
+      _sendTalkativenessPreference();
       if (widget.autoEnter && !_insideMatch) {
         unawaited(_enterMatch());
       }
     }
+  }
+
+  void _sendTalkativenessPreference({bool force = false}) {
+    if (_userId.trim().isEmpty) return;
+    final level = _profile.talkativeness;
+    if (!force && _lastSentTalkativeness == level) return;
+    final sent = _socket.send({
+      'type': 'set_preferences',
+      'userId': _userId,
+      'talkativeness': level,
+    });
+    if (sent) {
+      _lastSentTalkativeness = level;
+    }
+  }
+
+  void _handlePreferencesMessage(Map<String, dynamic> message) {
+    final level = message['talkativeness']?.toString().trim();
+    if (level != 'quiet' && level != 'normal' && level != 'active') return;
+    if (_profile.talkativeness == level) {
+      _lastSentTalkativeness = level;
+      return;
+    }
+    final updated = _profile.copyWith(talkativeness: level);
+    setState(() => _profile = updated);
+    _lastSentTalkativeness = level;
+    unawaited(_preferences.save(updated));
   }
 
   void _handleSocketMessage(Map<String, dynamic> message) {
@@ -381,6 +411,9 @@ class _MatchScreenState extends State<MatchScreen> {
               byteLength: _integer(message['byteLength']),
             ),
             source: message['source']?.toString());
+        break;
+      case 'preferences':
+        _handlePreferencesMessage(message);
         break;
       case 'voice_status':
         _handleVoiceStatus(message);
@@ -910,7 +943,11 @@ class _MatchScreenState extends State<MatchScreen> {
     if (saved == null || !mounted) return;
     final continuousChanged =
         saved.continuousConversation != _profile.continuousConversation;
+    final talkativenessChanged = saved.talkativeness != _profile.talkativeness;
     setState(() => _profile = saved);
+    if (talkativenessChanged) {
+      _sendTalkativenessPreference(force: true);
+    }
     await _audio.setMuted(!saved.soundEnabled);
     if (_insideMatch && continuousChanged) {
       if (saved.continuousConversation) {

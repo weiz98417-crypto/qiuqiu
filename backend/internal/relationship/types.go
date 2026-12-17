@@ -8,10 +8,11 @@ import (
 type SignalKind string
 
 const (
-	SignalSessionOpened  SignalKind = "session_opened"
-	SignalUserTurn       SignalKind = "user_turn"
-	SignalMatchEvent     SignalKind = "match_event"
-	SignalDeliveryResult SignalKind = "delivery_result"
+	SignalSessionOpened      SignalKind = "session_opened"
+	SignalUserTurn           SignalKind = "user_turn"
+	SignalMatchEvent         SignalKind = "match_event"
+	SignalDeliveryResult     SignalKind = "delivery_result"
+	SignalPreferencesUpdated SignalKind = "preferences_updated"
 )
 
 type FactMode string
@@ -32,15 +33,22 @@ type Signal struct {
 	OccurredAt   time.Time       `json:"occurredAt"`
 	ReceivedAt   time.Time       `json:"receivedAt"`
 	FactRevision string          `json:"factRevision,omitempty"`
-	User         *UserSignal     `json:"user,omitempty"`
-	Match        *MatchSignal    `json:"match,omitempty"`
-	Delivery     *DeliverySignal `json:"delivery,omitempty"`
-	Grounding    GroundedContent `json:"grounding"`
+	User         *UserSignal        `json:"user,omitempty"`
+	Match        *MatchSignal       `json:"match,omitempty"`
+	Delivery     *DeliverySignal    `json:"delivery,omitempty"`
+	Preferences  *PreferencesSignal `json:"preferences,omitempty"`
+	Grounding    GroundedContent    `json:"grounding"`
 }
 
 type UserSignal struct {
 	Text string    `json:"text"`
 	Cues []UserCue `json:"cues,omitempty"`
+}
+
+// PreferencesSignal carries a user-level preference update without speech.
+type PreferencesSignal struct {
+	Action        string `json:"action,omitempty"` // set (default), lower, raise
+	Talkativeness string `json:"talkativeness,omitempty"`
 }
 
 type UserCueKind string
@@ -71,6 +79,7 @@ type MatchSignal struct {
 	Confirmed             bool   `json:"confirmed"`
 	OutputAllowed         bool   `json:"outputAllowed"`
 	Critical              bool   `json:"critical"`
+	Manual                bool   `json:"manual,omitempty"`
 	UserSpeaking          bool   `json:"userSpeaking"`
 	NormalCooldownSeconds int    `json:"normalCooldownSeconds,omitempty"`
 	Description           string `json:"description,omitempty"`
@@ -131,6 +140,7 @@ type TrustEvidence struct {
 
 type RelationshipPreferences struct {
 	InitiativeMode     string   `json:"initiativeMode"`
+	Talkativeness      string   `json:"talkativeness"`
 	AnalysisAppetite   string   `json:"analysisAppetite"`
 	PreferredName      string   `json:"preferredName,omitempty"`
 	AllowedAddressing  []string `json:"allowedAddressing,omitempty"`
@@ -283,6 +293,7 @@ type RelationshipView struct {
 	AllowedBanterScopes int               `json:"allowedBanterScopes"`
 	GreetingDelivered   bool              `json:"greetingDelivered"`
 	InitiativeMode      string            `json:"initiativeMode"`
+	Talkativeness       string            `json:"talkativeness"`
 	AnalysisAppetite    string            `json:"analysisAppetite"`
 }
 

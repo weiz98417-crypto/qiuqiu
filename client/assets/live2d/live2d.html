@@ -25,6 +25,7 @@ var model = null;
 window.modelReady = false;
 var speaking = false;
 var mouthValue = 0;
+var lipsyncState = null;
 var currentMode = 'idle';
 var modeUntil = 0;
 var idleTimer = null;
@@ -620,6 +621,63 @@ function scheduleIdle() {
     }, 8000 + Math.random() * 6000);
 }
 
+function setMouthValue(value) {
+    mouthValue = Math.max(0, Math.min(1, Number(value) || 0));
+    if (!model) return;
+    try {
+        model.internalModel.coreModel.setParameterValueById('ParamJawOpen', mouthValue);
+    } catch(e) {}
+    try {
+        model.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', mouthValue);
+    } catch(e) {}
+    try {
+        model.internalModel.coreModel.setParameterValueById('ParamMouthForm', mouthValue > 0.05 ? 0.35 : 0);
+    } catch(e) {}
+}
+
+function setLipsyncTimeline(payload) {
+    if (!payload || !Array.isArray(payload.frames) || !payload.frames.length) {
+        lipsyncState = null;
+        return;
+    }
+    lipsyncState = {
+        traceId: payload.traceId || '',
+        deliveryKey: payload.deliveryKey || '',
+        segmentIndex: Number(payload.segmentIndex) || 0,
+        frameMs: Math.max(10, Number(payload.frameMs) || 20),
+        frames: payload.frames.slice(),
+        startedAt: 0,
+        pausedAt: 0,
+        paused: false,
+        active: false
+    };
+}
+
+function startLipsync(segmentIndex, clockOffsetMs) {
+    if (!lipsyncState) return;
+    if (segmentIndex !== undefined && segmentIndex !== null && Number(segmentIndex) !== lipsyncState.segmentIndex) return;
+    lipsyncState.active = true;
+    lipsyncState.paused = false;
+    lipsyncState.startedAt = performance.now() - Math.max(0, Number(clockOffsetMs) || 0);
+}
+
+function pauseLipsync() {
+    if (!lipsyncState || !lipsyncState.active || lipsyncState.paused) return;
+    lipsyncState.paused = true;
+    lipsyncState.pausedAt = performance.now();
+}
+
+function resumeLipsync(clockOffsetMs) {
+    if (!lipsyncState || !lipsyncState.paused) return;
+    lipsyncState.startedAt = performance.now() - Math.max(0, Number(clockOffsetMs) || 0);
+    lipsyncState.paused = false;
+}
+
+function stopLipsync() {
+    lipsyncState = null;
+    setMouthValue(0);
+}
+
 function setSpeaking(v) {
     speaking = v;
     document.body.dataset.speaking = v ? 'true' : 'false';
@@ -627,7 +685,8 @@ function setSpeaking(v) {
         currentMode = 'speak';
         modeUntil = Date.now() + 3000;
     } else {
-        mouthValue = 0;
+        lipsyncState = null;
+        setMouthValue(0);
         currentMode = 'idle';
         modeUntil = 0;
         scheduleIdle();
@@ -637,7 +696,28 @@ function setSpeaking(v) {
 window.addEventListener('message', function(event) {
     if (event.source !== window.parent) return;
     var data = event.data;
-    if (!data || data.type !== 'qiuqiu-live2d-state') return;
+    if (!data) return;
+    if (data.type === 'qiuqiu-lipsync-timeline') {
+        setLipsyncTimeline(data);
+        return;
+    }
+    if (data.type === 'qiuqiu-lipsync-start') {
+        startLipsync(data.segmentIndex, data.clockOffsetMs);
+        return;
+    }
+    if (data.type === 'qiuqiu-lipsync-pause') {
+        pauseLipsync();
+        return;
+    }
+    if (data.type === 'qiuqiu-lipsync-resume') {
+        resumeLipsync(data.clockOffsetMs);
+        return;
+    }
+    if (data.type === 'qiuqiu-lipsync-stop') {
+        stopLipsync();
+        return;
+    }
+    if (data.type !== 'qiuqiu-live2d-state') return;
     if (data.expression) setExpression(data.expression);
     if (data.motion) {
         if (actionMap[data.motion]) performAction(data.motion);
@@ -648,15 +728,18 @@ window.addEventListener('message', function(event) {
 
 setInterval(function() {
     if (!model) return;
-    if (speaking) {
-        mouthValue = 0.25 + Math.random() * 0.75;
-    } else {
-        mouthValue += (0 - mouthValue) * 0.25;
+    var target = 0;
+    if (lipsyncState && lipsyncState.active && !lipsyncState.paused) {
+        var elapsed = performance.now() - lipsyncState.startedAt;
+        var frameIndex = Math.floor(elapsed / lipsyncState.frameMs);
+        if (frameIndex >= 0 && frameIndex < lipsyncState.frames.length) {
+            target = Math.max(0, Math.min(100, Number(lipsyncState.frames[frameIndex]) || 0)) / 100;
+        }
     }
-    try {
-        model.internalModel.coreModel.setParameterValueById('ParamJawOpen', mouthValue);
-    } catch(e) {}
-}, 50);
+    // Without a timeline, stay conservatively closed instead of faking speech randomly.
+    mouthValue += (target - mouthValue) * 0.45;
+    setMouthValue(mouthValue);
+}, 20);
 
 app.ticker.add(function(delta) {
     applyPoseFrame();
@@ -735,6 +818,11 @@ function getVAD(){var r=window.vadResult;window.vadResult=null;return r||'null'}
 window.setExpression = setExpression;
 window.playMotion = playMotion;
 window.setSpeaking = setSpeaking;
+window.setLipsyncTimeline = setLipsyncTimeline;
+window.startLipsync = startLipsync;
+window.pauseLipsync = pauseLipsync;
+window.resumeLipsync = resumeLipsync;
+window.stopLipsync = stopLipsync;
 window.setMood = setMood;
 window.playMotionGroup = playMotionGroup;
 window.performAction = performAction;

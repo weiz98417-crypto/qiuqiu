@@ -7,12 +7,19 @@ import (
 	"qiuqiu/internal/matchstate"
 )
 
-const SchemaVersion = "2026-07"
+const (
+	SchemaVersion       = "2026-12"
+	LegacySchemaVersion = "2026-07"
+)
 
 type Case struct {
 	Version  string                 `json:"version"`
 	ID       string                 `json:"id"`
 	Suite    string                 `json:"suite"`
+	Domain   string                 `json:"domain,omitempty"`
+	Priority string                 `json:"priority,omitempty"`
+	Owner    string                 `json:"owner,omitempty"`
+	Trials   int                    `json:"trials,omitempty"`
 	Tags     []string               `json:"tags,omitempty"`
 	Summary  string                 `json:"summary"`
 	Config   matchstate.MatchConfig `json:"config"`
@@ -20,6 +27,13 @@ type Case struct {
 	Events   []EventStep            `json:"events,omitempty"`
 	Turns    []TurnStep             `json:"turns,omitempty"`
 	Final    FinalExpectation       `json:"final,omitempty"`
+}
+
+func (evalCase Case) EffectiveTrials() int {
+	if evalCase.Trials <= 0 {
+		return 1
+	}
+	return evalCase.Trials
 }
 
 type RealizerFixture struct {
@@ -91,20 +105,27 @@ type StepResult struct {
 }
 
 type CaseResult struct {
-	ID        string             `json:"id"`
-	Suite     string             `json:"suite"`
-	Tags      []string           `json:"tags,omitempty"`
-	Passed    bool               `json:"passed"`
-	LatencyMS int                `json:"latencyMs"`
-	Failures  []Failure          `json:"failures,omitempty"`
-	Steps     []StepResult       `json:"steps"`
-	Scores    map[string]float64 `json:"scores"`
+	ID           string             `json:"id"`
+	Suite        string             `json:"suite"`
+	Tags         []string           `json:"tags,omitempty"`
+	Status       string             `json:"status,omitempty"`
+	Passed       bool               `json:"passed"`
+	Trials       int                `json:"trials,omitempty"`
+	PassedTrials int                `json:"passedTrials,omitempty"`
+	PassAtK      float64            `json:"passAtK,omitempty"`
+	PassK        float64            `json:"passK,omitempty"`
+	LatencyMS    int                `json:"latencyMs"`
+	Failures     []Failure          `json:"failures,omitempty"`
+	Steps        []StepResult       `json:"steps"`
+	Scores       map[string]float64 `json:"scores"`
 }
 
 type Scorecard struct {
 	TotalCases        int                `json:"totalCases"`
 	PassedCases       int                `json:"passedCases"`
 	FailedCases       int                `json:"failedCases"`
+	FlakyCases        int                `json:"flakyCases,omitempty"`
+	BlockedCases      int                `json:"blockedCases,omitempty"`
 	PassRate          float64            `json:"passRate"`
 	FactSafetyRate    float64            `json:"factSafetyRate"`
 	TrajectoryRate    float64            `json:"trajectoryRate"`
@@ -113,10 +134,13 @@ type Scorecard struct {
 }
 
 type Report struct {
-	SchemaVersion string       `json:"schemaVersion"`
-	StartedAt     time.Time    `json:"startedAt"`
-	FinishedAt    time.Time    `json:"finishedAt"`
-	GitRevision   string       `json:"gitRevision,omitempty"`
-	Scorecard     Scorecard    `json:"scorecard"`
-	Cases         []CaseResult `json:"cases"`
+	SchemaVersion string            `json:"schemaVersion"`
+	StartedAt     time.Time         `json:"startedAt"`
+	FinishedAt    time.Time         `json:"finishedAt"`
+	GitRevision   string            `json:"gitRevision,omitempty"`
+	ConfigHash    string            `json:"configHash,omitempty"`
+	Scorecard     Scorecard         `json:"scorecard"`
+	Cases         []CaseResult      `json:"cases"`
+	Coverage      *CoverageReport   `json:"coverage,omitempty"`
+	Gate          *GateResult       `json:"gate,omitempty"`
 }
