@@ -195,6 +195,7 @@ type Trace struct {
 	PromptHash            string                          `json:"promptHash,omitempty"`
 	PromptSource          string                          `json:"promptSource,omitempty"`
 	ContextSnapshot       *contextasm.Snapshot            `json:"contextSnapshot,omitempty"`
+	ModelCalls            []ModelCallTrace                `json:"modelCalls,omitempty"`
 	CreatedAt             time.Time                       `json:"createdAt"`
 }
 
@@ -301,8 +302,21 @@ type RealizationRequest struct {
 }
 
 type RealizedTurn struct {
-	Text    string
-	Context *contextasm.Snapshot
+	Text      string
+	Context   *contextasm.Snapshot
+	ModelCall *ModelCallTrace
+}
+
+type ModelCallTrace struct {
+	Role             string `json:"role"`
+	Model            string `json:"model"`
+	PromptTokens     int    `json:"promptTokens,omitempty"`
+	CompletionTokens int    `json:"completionTokens,omitempty"`
+	TotalTokens      int    `json:"totalTokens,omitempty"`
+	UsageMissing     bool   `json:"usageMissing,omitempty"`
+	LatencyMS        int    `json:"latencyMs"`
+	Error            string `json:"error,omitempty"`
+	Fallback         string `json:"fallback,omitempty"`
 }
 
 type ReplyRealizer interface {
@@ -2622,6 +2636,9 @@ func (a *Agent) realizeReply(ctx context.Context, req AgentBoundaryRequest, inte
 	})
 	if err == nil && trace != nil && realized.Context != nil {
 		trace.ContextSnapshot = realized.Context
+	}
+	if trace != nil && realized.ModelCall != nil {
+		trace.ModelCalls = append(trace.ModelCalls, *realized.ModelCall)
 	}
 	if err != nil || strings.TrimSpace(realized.Text) == "" {
 		if err != nil {

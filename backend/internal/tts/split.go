@@ -37,7 +37,6 @@ func SplitReply(text string) []string {
 			if segment != "" {
 				segments = append(segments, segment)
 			}
-			emittedEarlyClause = true
 			start = index + 1
 			cleanCount = 0
 		}

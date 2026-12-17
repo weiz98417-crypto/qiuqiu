@@ -78,9 +78,14 @@ type Usage struct {
 }
 
 type GenerateResult struct {
-	Text     string
-	Duration time.Duration
-	Tokens   int
+	Text             string
+	Duration         time.Duration
+	Tokens           int
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	UsageMissing     bool
+	Model            string
 }
 
 var systemPrompt = `你是"球球"，一个陪用户看足球比赛的AI语音助手。你像一个朋友一样聊天，不是专业解说员。每次回复不超过2句话。用自然口语表达。`
@@ -238,11 +243,24 @@ func (c *Client) doChat(ctx context.Context, req ChatRequest) (*GenerateResult, 
 	}
 
 	c.breaker.Success()
+	usageMissing := chatResp.Usage.PromptTokens == 0 && chatResp.Usage.CompletionTokens == 0 && chatResp.Usage.TotalTokens == 0
 	return &GenerateResult{
-		Text:     chatResp.Choices[0].Message.Content,
-		Duration: time.Since(start),
-		Tokens:   chatResp.Usage.TotalTokens,
+		Text:             chatResp.Choices[0].Message.Content,
+		Duration:         time.Since(start),
+		Tokens:           chatResp.Usage.TotalTokens,
+		PromptTokens:     chatResp.Usage.PromptTokens,
+		CompletionTokens: chatResp.Usage.CompletionTokens,
+		TotalTokens:      chatResp.Usage.TotalTokens,
+		UsageMissing:     usageMissing,
+		Model:            req.Model,
 	}, nil
+}
+
+func (c *Client) ModelName() string {
+	if c == nil {
+		return ""
+	}
+	return c.model
 }
 
 func (c *Client) setAuthHeaders(req *http.Request) {

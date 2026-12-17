@@ -127,15 +127,30 @@ func (realizer *LLMReplyRealizer) Realize(ctx context.Context, req RealizationRe
 		{Role: "user", Content: assembled.UserText},
 	}
 	result, err := realizer.client.GenerateWithMessages(ctx, messages, 0.55)
+	modelName := ""
+	if realizer.client != nil {
+		modelName = realizer.client.ModelName()
+	}
 	if err != nil {
-		return RealizedTurn{}, err
+		return RealizedTurn{ModelCall: &ModelCallTrace{Role: "realizer", Model: modelName, Error: err.Error()}}, err
+	}
+	modelCall := &ModelCallTrace{
+		Role:             "realizer",
+		Model:            modelName,
+		PromptTokens:     result.PromptTokens,
+		CompletionTokens: result.CompletionTokens,
+		TotalTokens:      result.TotalTokens,
+		UsageMissing:     result.UsageMissing,
+		LatencyMS:        int(result.Duration.Milliseconds()),
 	}
 	text := strings.TrimSpace(result.Text)
 	if text == "" {
-		return RealizedTurn{}, fmt.Errorf("reply realizer returned empty output")
+		modelCall.Error = "empty output"
+		modelCall.Fallback = "realizer_empty"
+		return RealizedTurn{ModelCall: modelCall}, fmt.Errorf("reply realizer returned empty output")
 	}
 	snapshot := assembled.Snapshot
-	return RealizedTurn{Text: text, Context: &snapshot}, nil
+	return RealizedTurn{Text: text, Context: &snapshot, ModelCall: modelCall}, nil
 }
 
 func formatRelationshipMemories(memories []relationship.RelationshipMemory) string {

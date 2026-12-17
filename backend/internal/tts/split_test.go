@@ -30,6 +30,17 @@ func TestSplitReplySplitsFirstLongClauseEarly(t *testing.T) {
 	}
 }
 
+func TestSplitReplySplitsFirstLongClauseAfterShortSentence(t *testing.T) {
+	text := "球进了！这脚传球真的很漂亮，完全把防线拉开了。"
+	segments := SplitReply(text)
+	if len(segments) != 3 {
+		t.Fatalf("segments = %#v", segments)
+	}
+	if segments[0] != "球进了！" || segments[1] != "这脚传球真的很漂亮，" || segments[2] != "完全把防线拉开了。" {
+		t.Fatalf("unexpected segments: %#v", segments)
+	}
+}
+
 func TestSplitReplyDoesNotEarlySplitShortFirstClause(t *testing.T) {
 	text := "好，继续看。"
 	segments := SplitReply(text)

@@ -31,6 +31,7 @@ type Config struct {
 	BreezeTTSLanguage              string
 	BreezeTTSVoice                 string
 	BreezeMaxConcurrency           int
+	VoiceStreamingEnabled          bool
 	CompanionRealizerTimeoutMS     int
 	APISportsAPIKey                string
 	APISportsBaseURL               string
@@ -72,6 +73,7 @@ func Load() *Config {
 		BreezeTTSLanguage:              getEnv("BREEZE_TTS_LANGUAGE", "zh"),
 		BreezeTTSVoice:                 getEnv("BREEZE_TTS_VOICE", "voc_d7fhsuhdaptx"),
 		BreezeMaxConcurrency:           getEnvInt("BREEZE_MAX_CONCURRENCY", 2),
+		VoiceStreamingEnabled:          getEnvBool("VOICE_STREAMING_ENABLED", false),
 		CompanionRealizerTimeoutMS:     getEnvInt("COMPANION_REALIZER_TIMEOUT_MS", 5000),
 		APISportsAPIKey:                strings.TrimSpace(os.Getenv("APISPORTS_API_KEY")),
 		APISportsBaseURL:               getEnv("APISPORTS_BASE_URL", "https://v3.football.api-sports.io"),

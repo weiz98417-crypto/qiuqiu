@@ -103,12 +103,13 @@ type ResponseDeliveryResult struct {
 }
 
 type ResponseDeliveryService struct {
-	sink        ResponseSink
-	synthesizer ResponseAudioSynthesizer
-	tracker     ResponseDeliveryTracker
-	recorder    MediaDeliveryRecorder
-	now         func() time.Time
-	mu          sync.Mutex
+	sink             ResponseSink
+	synthesizer      ResponseAudioSynthesizer
+	tracker          ResponseDeliveryTracker
+	recorder         MediaDeliveryRecorder
+	now              func() time.Time
+	mu               sync.Mutex
+	streamingEnabled bool
 }
 
 func NewResponseDeliveryService(sink ResponseSink, synthesizer ResponseAudioSynthesizer, tracker ResponseDeliveryTracker, recorder MediaDeliveryRecorder) *ResponseDeliveryService {
@@ -200,6 +201,13 @@ func (service *ResponseDeliveryService) Deliver(ctx context.Context, request Res
 
 	if service.synthesizer == nil {
 		return service.completeWithFallback(ctx, request, result, "tts unavailable", nil)
+	}
+	if service.streamingActive() {
+		if streamingSink, ok := service.sink.(StreamingResponseSink); ok {
+			if streamingSynthesizer, ok := service.synthesizer.(StreamingResponseSynthesizer); ok {
+				return service.deliverStreaming(ctx, request, result, playback, streamingSink, streamingSynthesizer)
+			}
+		}
 	}
 	audio, synthErr := service.synthesizer.SynthesizeResponse(ctx, request.Reply, request.Presentation)
 	if synthErr != nil {

@@ -62,7 +62,7 @@ func (adapter responseSpeechSynthesizer) SynthesizeResponse(ctx context.Context,
 	return conversation.SynthesizedAudio{Data: result.AudioData, MIME: result.MimeType}, nil
 }
 
-func newResponseDeliveryService(writer *wsWriter, agent *companion.Agent, synthesizer speechSynthesizer, tracker *replyDeliveryTracker) *conversation.ResponseDeliveryService {
+func newResponseDeliveryService(writer *wsWriter, agent *companion.Agent, synthesizer speechSynthesizer, tracker *replyDeliveryTracker, streamingEnabled bool) *conversation.ResponseDeliveryService {
 	var audioSynthesizer conversation.ResponseAudioSynthesizer
 	if synthesizer != nil {
 		audioSynthesizer = responseSpeechSynthesizer{synthesizer: synthesizer}
@@ -75,5 +75,54 @@ func newResponseDeliveryService(writer *wsWriter, agent *companion.Agent, synthe
 			Source: event.Source, CreatedAt: event.CreatedAt,
 		})
 	})
-	return conversation.NewResponseDeliveryService(websocketResponseSink{writer: writer}, audioSynthesizer, tracker, recorder)
+	service := conversation.NewResponseDeliveryService(websocketResponseSink{writer: writer}, audioSynthesizer, tracker, recorder)
+	if streamingEnabled {
+		service.EnableStreaming()
+	}
+	return service
+}
+
+func (sink websocketResponseSink) DeliverStreamStart(_ context.Context, start conversation.StreamStart) error {
+	return sink.writer.SendJSON(map[string]interface{}{
+		"type":        "voice_stream_start",
+		"traceId":     start.TraceID,
+		"deliveryKey": start.DeliveryKey,
+		"mime":        start.MIME,
+		"sampleRate":  start.SampleRate,
+		"channels":    start.Channels,
+		"encoding":    start.Encoding,
+		"source":      start.Source,
+		"eventId":     start.EventID,
+	})
+}
+
+func (sink websocketResponseSink) DeliverStreamChunk(_ context.Context, chunk conversation.StreamChunkDelivery) error {
+	meta := map[string]interface{}{
+		"type":         "voice_audio_chunk",
+		"traceId":      chunk.TraceID,
+		"deliveryKey":  chunk.DeliveryKey,
+		"segmentIndex": chunk.SegmentIndex,
+		"chunkIndex":   chunk.ChunkIndex,
+		"finalChunk":   chunk.FinalChunk,
+	}
+	if chunk.Lipsync != nil {
+		meta["lipsync"] = chunk.Lipsync
+		if chunk.Lipsync.DurationMS > 0 {
+			meta["durationMs"] = chunk.Lipsync.DurationMS
+		}
+	}
+	if len(chunk.Audio) == 0 {
+		return sink.writer.SendJSON(meta)
+	}
+	return sink.writer.SendAudio(meta, chunk.Audio)
+}
+
+func (sink websocketResponseSink) DeliverStreamEnd(_ context.Context, end conversation.StreamEnd) error {
+	return sink.writer.SendJSON(map[string]interface{}{
+		"type":        "voice_stream_end",
+		"traceId":     end.TraceID,
+		"deliveryKey": end.DeliveryKey,
+		"segments":    end.Segments,
+		"totalBytes":  end.TotalBytes,
+	})
 }

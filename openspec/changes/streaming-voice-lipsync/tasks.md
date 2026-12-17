@@ -10,8 +10,8 @@
 ## 2. 分句与流式投递
 
 - [x] 2.1 实现服务端分句/短句切分器（句末标点 + 首句最小 10 字符遇逗号提前切，保留顺序与文本完整性）；验证：表驱动测试覆盖中英文标点、短句、长句、无标点、空白/空输入，并断言拼接可还原原文。
-- [ ] 2.2 扩展 `backend/internal/conversation/response_delivery.go`：支持流式语音段、按段顺序聚合并发预取结果、首片/结束/失败状态迁移、`deliveryKey` 幂等与媒体聚合记录（不为每块写独立交付）；验证：单测覆盖顺序保持、并发预取、重复投递去重、TTS 失败于首片前/后、取消打断、播放回执幂等，`go test ./internal/conversation` 通过。
-- [ ] 2.3 改造 `backend/cmd/server/response_delivery.go` 与 `main.go` 的回复投递，使所有 TTS 走新的流式管线，并保留旧 `voice_audio` 兼容发送/处理路径；验证：`go test ./cmd/server` 通过，现有运行时/浏览器回归不回归。
+- [x] 2.2 扩展 `backend/internal/conversation/response_delivery.go`：支持流式语音段、按段顺序聚合并发预取结果、首片/结束/失败状态迁移、`deliveryKey` 幂等与媒体聚合记录（不为每块写独立交付）；验证：单测覆盖顺序保持、并发预取、重复投递去重、TTS 失败于首片前/后、取消打断、播放回执幂等，`go test ./internal/conversation` 通过。
+- [x] 2.3 改造 `backend/cmd/server/response_delivery.go` 与 `main.go` 的回复投递，使所有 TTS 走新的流式管线，并保留旧 `voice_audio` 兼容发送/处理路径；验证：`go test ./cmd/server` 通过，现有运行时/浏览器回归不回归。
 - [ ] 2.4 在 WebSocket 协议层实现 `voice_stream_start`、`voice_audio_chunk`（JSON 元数据 + 二进制 PCM）、`voice_stream_end` 发送与字段（traceId/deliveryKey/segmentIndex/chunkIndex/startMs/durationMs/finalChunk/lipsync）及写锁成对保证；验证：Go WS 测试断言帧顺序、元数据与二进制配对、重复 trace 隔离、取消后不再写出。
 
 ## 3. Realizer 流式生成与增量校验

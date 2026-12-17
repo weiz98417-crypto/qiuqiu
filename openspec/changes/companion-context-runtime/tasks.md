@@ -4,13 +4,13 @@
 
 - [ ] 1.1 盘点当前实际被调用的所有 prompt（至少 `realize.go` 内联 realizer prompt、director draft extractor 等），建立 `backend/prompts/v1.0/manifest.json` 与对应文件并计算 SHA-256/token 估算；验证：清单与代码调用点一一对应，**确保实际生效的 realizer prompt 不再内联在 Go 字符串中**，无引用的旧 prompt 不保留为误导文件。
 - [x] 1.2 新增 `internal/promptbundle`：解析 manifest、路径越界检查、逐文件 SHA-256 校验、published 状态检查、内置基线 fallback，并在启动时缓存一次；验证：单测覆盖完整加载、缺文件、哈希不匹配、draft 状态、路径穿越、fallback 来源记录。
-- [ ] 1.3 将 bundle 版本/哈希/来源接入 Trace runtime 模型并在 realizer 调用时写入；验证：单测断言 Trace 记录 bundle 与 fallback 来源，`go test ./internal/companion ./internal/promptbundle` 通过。
+- [x] 1.3 将 bundle 版本/哈希/来源接入 Trace runtime 模型并在 realizer 调用时写入；验证：单测断言 Trace 记录 bundle 与 fallback 来源，`go test ./internal/companion ./internal/promptbundle` 通过。
 
 ## 2. Context Assembler 与 Trace 快照
 
 - [x] 2.1 新增 `internal/contextasm`：实现命名 Block、受保护块、目标/硬上限预估、固定裁剪顺序（recent_turns → memories → 可选摘要）、确定性快照哈希与 token 估算；验证：单测覆盖全量块、边界预算、保护块不可裁、超硬上限失败、相同输入哈希稳定、空/超长内容。
 - [x] 2.2 将 `Agent.realizeReply` 的 prompt 构造迁移到 `contextasm`：构造人格/表达规则、关系状态/边界/修复/调侃许可、情绪、事实锚点/主张、记忆/未完话题、近期对话、内容策略与用户输入块，并保持与现有 prompt 语义等价；验证：现有 realizer/companion 测试与 13 个离线评测全绿，新增测试断言保护块内容始终出现在发送给模型的 messages 中。
-- [ ] 2.3 新增迁移 `039_agent_runtime_trace.sql` 为 `agent_traces` 添加 `runtime JSONB`，扩展 `Trace`/`RuntimeTrace`/内存与 Postgres Trace 读写及列表/查询；验证：内存单测 + PostgreSQL 集成测试（有 DATABASE_URL 时）读写旧记录与新字段兼容，迁移在 038 之后成功执行。
+- [x] 2.3 新增迁移 `039_agent_runtime_trace.sql` 为 `agent_traces` 添加 `runtime JSONB`，扩展 `Trace`/`RuntimeTrace`/内存与 Postgres Trace 读写及列表/查询；验证：内存单测 + PostgreSQL 集成测试（有 DATABASE_URL 时）读写旧记录与新字段兼容，迁移在 038 之后成功执行。
 - [ ] 2.4 更新导播台 `operator.html` Trace 视图展示 prompt bundle、上下文块摘要/token/裁剪与模型调用信息（只读、脱敏，不展示 key 或原始敏感 prompt）；验证：浏览器走查或 Playwright 断言新 Trace 显示这些字段且旧 Trace 不报错。
 
 ## 3. 模型网关与调用账本

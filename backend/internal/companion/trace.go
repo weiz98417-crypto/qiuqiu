@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"qiuqiu/internal/contextasm"
 	"qiuqiu/internal/observation"
 	"qiuqiu/internal/privacy"
 	"qiuqiu/internal/relationship"
@@ -105,6 +106,14 @@ func (w *PostgresTraceWriter) WriteTrace(ctx context.Context, trace Trace) error
 	if err != nil {
 		return err
 	}
+	contextSnapshot, err := json.Marshal(trace.ContextSnapshot)
+	if err != nil {
+		return err
+	}
+	modelCalls, err := json.Marshal(trace.ModelCalls)
+	if err != nil {
+		return err
+	}
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -139,9 +148,10 @@ func (w *PostgresTraceWriter) WriteTrace(ctx context.Context, trace Trace) error
 			id, match_id, user_id, input, intent, tool_calls,
 			retrieved_event_ids, output, reason, latency_ms, error, voice, fact_claim,
 			pending_observation, observation_resolution, relationship_decision, created_at, expires_at,
-			schedule, lookup_id, parent_trace_id
+			schedule, lookup_id, parent_trace_id, prompt_version, prompt_hash, prompt_source,
+			context_snapshot, model_calls
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 		ON CONFLICT (id) DO UPDATE SET
 			input = EXCLUDED.input,
 			intent = EXCLUDED.intent,
@@ -159,6 +169,11 @@ func (w *PostgresTraceWriter) WriteTrace(ctx context.Context, trace Trace) error
 			schedule = EXCLUDED.schedule,
 			lookup_id = EXCLUDED.lookup_id,
 			parent_trace_id = EXCLUDED.parent_trace_id,
+			prompt_version = EXCLUDED.prompt_version,
+			prompt_hash = EXCLUDED.prompt_hash,
+			prompt_source = EXCLUDED.prompt_source,
+			context_snapshot = EXCLUDED.context_snapshot,
+			model_calls = EXCLUDED.model_calls,
 			expires_at = EXCLUDED.expires_at
 		WHERE agent_traces.match_id = EXCLUDED.match_id
 			AND agent_traces.user_id = EXCLUDED.user_id
@@ -166,7 +181,8 @@ func (w *PostgresTraceWriter) WriteTrace(ctx context.Context, trace Trace) error
 	`, trace.ID, trace.MatchID, trace.UserID, trace.Input, string(trace.Intent), toolCalls,
 		retrievedEvents, trace.Output, trace.Reason, trace.LatencyMS, trace.Error, voice, claim,
 		pendingObservation, observationResolution, relationshipDecision, createdAt, expiresAt,
-		schedule, trace.LookupID, trace.ParentTraceID)
+		schedule, trace.LookupID, trace.ParentTraceID, trace.PromptVersion, trace.PromptHash, trace.PromptSource,
+		contextSnapshot, modelCalls)
 	if err != nil {
 		return err
 	}
@@ -243,6 +259,14 @@ func (w *PostgresTraceWriter) UpdateTrace(ctx context.Context, trace Trace) erro
 	if err != nil {
 		return err
 	}
+	contextSnapshot, err := json.Marshal(trace.ContextSnapshot)
+	if err != nil {
+		return err
+	}
+	modelCalls, err := json.Marshal(trace.ModelCalls)
+	if err != nil {
+		return err
+	}
 	retrievedEvents := trace.RetrievedEvent
 	if retrievedEvents == nil {
 		retrievedEvents = []string{}
@@ -262,11 +286,17 @@ func (w *PostgresTraceWriter) UpdateTrace(ctx context.Context, trace Trace) erro
 			relationship_decision = $13,
 			schedule = $14,
 			lookup_id = $15,
-			parent_trace_id = $16
+			parent_trace_id = $16,
+			prompt_version = $17,
+			prompt_hash = $18,
+			prompt_source = $19,
+			context_snapshot = $20,
+			model_calls = $21
 		WHERE match_id = $1 AND id = $2 AND deleted_at IS NULL
 	`, trace.MatchID, trace.ID, toolCalls, retrievedEvents, trace.Output, trace.Reason, trace.LatencyMS, trace.Error,
 		voice, claim, pendingObservation, observationResolution, relationshipDecision,
-		schedule, trace.LookupID, trace.ParentTraceID)
+		schedule, trace.LookupID, trace.ParentTraceID,
+		trace.PromptVersion, trace.PromptHash, trace.PromptSource, contextSnapshot, modelCalls)
 	if err != nil {
 		return err
 	}
@@ -280,7 +310,8 @@ func (w *PostgresTraceWriter) ListTraces(ctx context.Context, matchID string, li
 	rows, err := w.pool.Query(ctx, `
 		SELECT id, match_id, user_id, input, intent, tool_calls, retrieved_event_ids,
 			output, reason, latency_ms, error, voice, fact_claim, pending_observation,
-			observation_resolution, relationship_decision, schedule, lookup_id, parent_trace_id, created_at
+			observation_resolution, relationship_decision, schedule, lookup_id, parent_trace_id, created_at,
+			prompt_version, prompt_hash, prompt_source, context_snapshot, model_calls
 		FROM agent_traces
 		WHERE match_id = $1 AND deleted_at IS NULL
 			AND (expires_at IS NULL OR expires_at > now())
@@ -307,7 +338,8 @@ func (w *PostgresTraceWriter) GetTrace(ctx context.Context, matchID, traceID str
 	rows, err := w.pool.Query(ctx, `
 		SELECT id, match_id, user_id, input, intent, tool_calls, retrieved_event_ids,
 			output, reason, latency_ms, error, voice, fact_claim, pending_observation,
-			observation_resolution, relationship_decision, schedule, lookup_id, parent_trace_id, created_at
+			observation_resolution, relationship_decision, schedule, lookup_id, parent_trace_id, created_at,
+			prompt_version, prompt_hash, prompt_source, context_snapshot, model_calls
 		FROM agent_traces
 		WHERE match_id = $1 AND id = $2 AND deleted_at IS NULL
 			AND (expires_at IS NULL OR expires_at > now())
@@ -368,6 +400,8 @@ func scanTrace(rows pgx.Rows) (Trace, error) {
 	var observationResolution []byte
 	var relationshipDecision []byte
 	var schedule []byte
+	var contextSnapshot []byte
+	var modelCalls []byte
 	var createdAt time.Time
 	err := rows.Scan(
 		&trace.ID,
@@ -390,6 +424,11 @@ func scanTrace(rows pgx.Rows) (Trace, error) {
 		&trace.LookupID,
 		&trace.ParentTraceID,
 		&createdAt,
+		&trace.PromptVersion,
+		&trace.PromptHash,
+		&trace.PromptSource,
+		&contextSnapshot,
+		&modelCalls,
 	)
 	if err != nil {
 		return Trace{}, err
@@ -440,6 +479,18 @@ func scanTrace(rows pgx.Rows) (Trace, error) {
 			return Trace{}, err
 		}
 		trace.Schedule = &intent
+	}
+	if len(contextSnapshot) > 0 && string(contextSnapshot) != "null" {
+		var snapshot contextasm.Snapshot
+		if err := json.Unmarshal(contextSnapshot, &snapshot); err != nil {
+			return Trace{}, err
+		}
+		trace.ContextSnapshot = &snapshot
+	}
+	if len(modelCalls) > 0 && string(modelCalls) != "null" {
+		if err := json.Unmarshal(modelCalls, &trace.ModelCalls); err != nil {
+			return Trace{}, err
+		}
 	}
 	trace.Intent = Intent(intent)
 	trace.CreatedAt = createdAt.UTC()

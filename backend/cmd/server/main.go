@@ -462,7 +462,7 @@ func main() {
 		watchSession := watchSessions.Acquire(sessionUserID, matchIDStr)
 		defer func() { watchSessions.Release(watchSession.UserID, watchSession.MatchID) }()
 		deliveryTracker := newReplyDeliveryTrackerWithLedger(watchSession.Ledger())
-		responseDelivery := newResponseDeliveryService(writer, companionAgent, ttsClient, deliveryTracker)
+		responseDelivery := newResponseDeliveryService(writer, companionAgent, ttsClient, deliveryTracker, cfg.VoiceStreamingEnabled)
 		firstMeetingCoordinator := conversation.NewFirstMeetingCoordinator(companionAgent, responseDelivery)
 		conversationScheduler := watchSession.Scheduler()
 		var scheduleLookups scheduleLookupLifecycle
