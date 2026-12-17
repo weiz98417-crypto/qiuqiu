@@ -21,8 +21,8 @@
 
 ## 4. 运行时结构拆分与死代码清理
 
-- [ ] 4.1 将 `backend/internal/companion/agent.go` 按职责拆分为 grounding/claims/schedule/match_turn/observation/delivery_observation/realize 等文件（保持 `package companion` 与全部导出 API 不变）；验证：每一步后 `go test ./internal/companion` 通过，无函数签名/行为变化。
-- [ ] 4.2 将 `backend/cmd/server/main.go` 按领域拆为 main/routes/ws/match_handlers/voice_delivery/operator_handlers/helpers 等文件（`package main`，URL/WS 协议不变）；验证：`go test ./cmd/server` 通过，构建产物可启动并响应 `/health`。
+- [x] 4.1 将 `backend/internal/companion/agent.go` 按职责拆分为 grounding/claims/schedule/match_turn/observation/delivery_observation/realize 等文件（保持 `package companion` 与全部导出 API 不变）；验证：每一步后 `go test ./internal/companion` 通过，无函数签名/行为变化。
+- [x] 4.2 将 `backend/cmd/server/main.go` 按领域拆为 main/routes/ws/match_handlers/voice_delivery/operator_handlers/helpers 等文件（`package main`，URL/WS 协议不变）；验证：`go test ./cmd/server` 通过，构建产物可启动并响应 `/health`。
 - [x] 4.3 在确认无引用后删除 `internal/pipeline`、`internal/expression` 与根目录旧 `backend/main.go`，清理所有引用与旧 prompt 加载代码（保留 001–038 迁移原样，不修 poller）；验证：`grep`/`go list -deps` 无依赖，`go build ./...`、`go vet ./...`、`go test ./...` 全部通过。
 
 ## 5. 结构化日志、OTel、就绪检查与优雅关闭
