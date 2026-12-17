@@ -15,14 +15,14 @@
 ## 3. 控制命令与 WebSocket 协议
 
 - [x] 3.1 扩展控制命令分类与处理：下调一档、上调一档、直接设定档位的短语集合与边界反例（如“安静看球”不误触）；通过 Director 持久化后返回反映结果档位的确定性确认语，且不调用 realizer；验证：`go test ./internal/companion` 覆盖所有转移与反例，Trace 记录原因。
-- [ ] 3.2 在 `cmd/server/main.go` 增加 WebSocket `set_preferences` 处理与 `preferences` 回包（无效值不覆盖并返回当前值）；在 `user_speech` 路径读取兼容字段 `talkativeness` 并在规划回合前应用；验证：新增 `cmd/server` WebSocket 测试覆盖连接后设置、设置立即生效、非法值、旧字段兼容与无效 scope 拒绝。
-- [ ] 3.3 服务端在语音/文本控制命令改变档位后主动发送 `preferences`；验证：集成测试断言客户端在同连接收到更新帧且包含正确档位与来源。
+- [x] 3.2 在 `cmd/server/main.go` 增加 WebSocket `set_preferences` 处理与 `preferences` 回包（无效值不覆盖并返回当前值）；在 `user_speech` 路径读取兼容字段 `talkativeness` 并在规划回合前应用；验证：新增 `cmd/server` WebSocket 测试覆盖连接后设置、设置立即生效、非法值、旧字段兼容与无效 scope 拒绝。
+- [x] 3.3 服务端在语音/文本控制命令改变档位后主动发送 `preferences`；验证：集成测试断言客户端在同连接收到更新帧且包含正确档位与来源。
 
 ## 4. 客户端同步与显示
 
-- [ ] 4.1 在 `client/lib/screens/match_screen.dart` 连接成功与设置保存后发送 `set_preferences`，记录最近发送值防止回环；处理服务端 `preferences` 消息更新 `_profile`、调用 `PreferencesService.save` 并刷新设置界面；验证：Dart 单测/Widget 测试覆盖设置保存立即发送、收到 `preferences` 更新状态且不回发循环、断线重连后同步。
-- [ ] 4.2 兼容旧 `user_speech` 的 `talkativeness` 字段保留发送（滚动升级期间不破坏旧后端）；验证：现有客户端测试与 `dart analyze lib test` 通过。
-- [ ] 4.3 设置页文案与实际三档行为一致，语音命令后重新打开设置页能看到更新后的选中档位；验证：Flutter Widget 测试或手工走查记录，`flutter test` 通过。
+- [x] 4.1 在 `client/lib/screens/match_screen.dart` 连接成功与设置保存后发送 `set_preferences`，记录最近发送值防止回环；处理服务端 `preferences` 消息更新 `_profile`、调用 `PreferencesService.save` 并刷新设置界面；验证：Dart 单测/Widget 测试覆盖设置保存立即发送、收到 `preferences` 更新状态且不回发循环、断线重连后同步。
+- [x] 4.2 兼容旧 `user_speech` 的 `talkativeness` 字段保留发送（滚动升级期间不破坏旧后端）；验证：现有客户端测试与 `dart analyze lib test` 通过。
+- [x] 4.3 设置页文案与实际三档行为一致，语音命令后重新打开设置页能看到更新后的选中档位；验证：Flutter Widget 测试或手工走查记录，`flutter test` 通过。
 
 ## 5. 文档、评测与集成验收
 

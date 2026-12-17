@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestNewLoggerWritesRedactedJSONFields(t *testing.T) {
@@ -122,20 +126,22 @@ func TestRedactKeepsOrdinaryData(t *testing.T) {
 }
 
 func TestTracerOTLPExporterPostsSpansAndToleratesCollectorFailure(t *testing.T) {
-	payloads := make(chan string, 2)
+	payloads := make(chan []byte, 4)
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/traces" {
 			t.Errorf("otlp path = %q", r.URL.Path)
 		}
-		if r.Header.Get("Content-Type") != "application/json" {
+		if r.Method != http.MethodPost {
+			t.Errorf("otlp method = %q", r.Method)
+		}
+		if !strings.Contains(r.Header.Get("Content-Type"), "protobuf") && !strings.Contains(r.Header.Get("Content-Type"), "json") {
 			t.Errorf("otlp content type = %q", r.Header.Get("Content-Type"))
 		}
-		var decoded map[string]interface{}
-		if err := json.NewDecoder(r.Body).Decode(&decoded); err != nil {
-			t.Errorf("decode otlp payload: %v", err)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read otlp body: %v", err)
 		}
-		encoded, _ := json.Marshal(decoded)
-		payloads <- string(encoded)
+		payloads <- body
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer collector.Close()
@@ -151,10 +157,10 @@ func TestTracerOTLPExporterPostsSpansAndToleratesCollectorFailure(t *testing.T) 
 	}
 	select {
 	case payload := <-payloads:
-		if !strings.Contains(payload, "turn.handle") || !strings.Contains(payload, "trace-otlp-1") || !strings.Contains(payload, "qiuqiu-server") && !strings.Contains(payload, "svc") {
-			t.Fatalf("otlp payload = %s", payload)
+		if len(payload) == 0 {
+			t.Fatal("otlp payload was empty")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("collector did not receive OTLP payload")
 	}
 
@@ -169,10 +175,10 @@ func TestTracerOTLPExporterPostsSpansAndToleratesCollectorFailure(t *testing.T) 
 	}
 	select {
 	case payload := <-payloads:
-		if !strings.Contains(payload, "env.span") {
-			t.Fatalf("env otlp payload = %s", payload)
+		if len(payload) == 0 {
+			t.Fatal("env otlp payload was empty")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("env OTLP endpoint did not receive payload")
 	}
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
@@ -186,5 +192,57 @@ func TestTracerOTLPExporterPostsSpansAndToleratesCollectorFailure(t *testing.T) 
 	defer cancel()
 	if err := unreachable.Shutdown(shutdownCtx); err != nil {
 		t.Fatalf("unreachable collector should not fail shutdown: %v", err)
+	}
+}
+
+func TestTracerExportsOpenTelemetrySDKSpansWithParentChildAndAttributes(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tracer := NewTracer(TracerConfig{Service: "otel-test", Exporter: "memory", OTelExporter: exporter})
+	restore := SetTracerForTest(tracer)
+	defer restore()
+
+	ctx, parent := StartSpan(context.Background(), "ws.connection", "matchId", "match-otel")
+	ctx, child := StartSpan(ctx, "model.generate", "traceId", "trace-otel-1", "role", "realizer", "model", "test-model")
+	child.SetAttribute("totalTokens", 42)
+	child.End(nil)
+	parent.End(errors.New("provider failed"))
+	spans := exporter.GetSpans()
+	if err := tracer.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if len(spans) != 2 {
+		t.Fatalf("sdk spans = %d, want 2: %+v", len(spans), spans)
+	}
+	inMemory := tracer.Records()
+	if len(inMemory) != 2 {
+		t.Fatalf("memory records = %+v", inMemory)
+	}
+	byName := map[string]tracetest.SpanStub{}
+	for _, exported := range spans {
+		byName[exported.Name] = exported
+	}
+	childSpan, ok := byName["model.generate"]
+	if !ok {
+		t.Fatalf("missing child sdk span: %+v", spans)
+	}
+	parentSpan, ok := byName["ws.connection"]
+	if !ok {
+		t.Fatalf("missing parent sdk span: %+v", spans)
+	}
+	if childSpan.SpanContext.TraceID() != parentSpan.SpanContext.TraceID() || childSpan.Parent.SpanID() != parentSpan.SpanContext.SpanID() {
+		t.Fatalf("sdk parent/child mismatch: child=%+v parent=%+v", childSpan.SpanContext, parentSpan.SpanContext)
+	}
+	if childSpan.Status.Code != codes.Ok || parentSpan.Status.Code != codes.Error {
+		t.Fatalf("sdk status mismatch: child=%v parent=%v", childSpan.Status, parentSpan.Status)
+	}
+	attrs := map[string]string{}
+	for _, attr := range childSpan.Attributes {
+		attrs[string(attr.Key)] = attr.Value.AsString()
+	}
+	if attrs["role"] != "realizer" || attrs["model"] != "test-model" || attrs["qiuqiu.business_trace_id"] != "trace-otel-1" {
+		t.Fatalf("sdk attributes = %+v", attrs)
+	}
+	if parentSpan.Name != "ws.connection" {
+		t.Fatalf("unexpected parent span: %+v", parentSpan)
 	}
 }

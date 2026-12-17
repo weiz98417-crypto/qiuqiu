@@ -76,7 +76,7 @@ func Load() *Config {
 		BreezeTTSLanguage:              getEnv("BREEZE_TTS_LANGUAGE", "zh"),
 		BreezeTTSVoice:                 getEnv("BREEZE_TTS_VOICE", "voc_d7fhsuhdaptx"),
 		BreezeMaxConcurrency:           getEnvInt("BREEZE_MAX_CONCURRENCY", 2),
-		VoiceStreamingEnabled:          getEnvBool("VOICE_STREAMING_ENABLED", false),
+		VoiceStreamingEnabled:          getEnvBool("VOICE_STREAMING_ENABLED", true),
 		CompanionRealizerTimeoutMS:     getEnvInt("COMPANION_REALIZER_TIMEOUT_MS", 5000),
 		CompanionRealizerModel:         strings.TrimSpace(os.Getenv("COMPANION_REALIZER_MODEL")),
 		ContextTargetTokens:            getEnvInt("CONTEXT_TARGET_TOKENS", 0),

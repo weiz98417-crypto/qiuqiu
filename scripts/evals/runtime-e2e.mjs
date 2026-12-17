@@ -35,8 +35,7 @@ export async function runRuntimeEvals() {
       && message.event === 'qiuqiu_reply'
       && message.data?.text?.includes('运行时评测主动线'), 8_000, beforeGoal);
     assert(proactive.data?.traceId, 'proactive reply must include traceId');
-    const initialAudio = await socket.waitFor((message) => message.type === 'voice_audio'
-      && message.traceId === proactive.data.traceId, 8_000, beforeGoal);
+    const initialAudio = await socket.waitFor((message) => isAudioMetadata(message, proactive.data.traceId), 8_000, beforeGoal);
     assert(initialAudio.deliveryKey === proactive.data?.deliveryKey,
       `initial audio delivery key changed: ${initialAudio.deliveryKey}`);
     await socket.waitForBinary(3_000, beforeGoalAudio);
@@ -56,7 +55,7 @@ export async function runRuntimeEvals() {
     const beforeRecoveryBarrier = socket.checkpoint();
     socket.send({ type: 'ping' });
     await socket.waitFor((message) => message.type === 'pong', 3_000, beforeRecoveryBarrier);
-    socket.assertNone((message) => message.type === 'voice_audio', beforeRecovery,
+    socket.assertNone((message) => message.type === 'voice_audio' || message.type === 'voice_stream_start', beforeRecovery,
       'reconnect replayed audio metadata for a pending critical reply');
     assert(socket.binaryCheckpoint() === beforeRecoveryAudio,
       'reconnect replayed binary audio for a pending critical reply');
@@ -78,7 +77,7 @@ export async function runRuntimeEvals() {
       && message.data?.source === 'recovered_delivery'
       && message.data?.traceId === proactive.data.traceId, beforeFinalReconnect,
     'acknowledged terminal reply recovered again');
-    socket.assertNone((message) => message.type === 'voice_audio', beforeFinalReconnect,
+    socket.assertNone((message) => message.type === 'voice_audio' || message.type === 'voice_stream_start', beforeFinalReconnect,
       'completed audio recovered again');
     assert(socket.binaryCheckpoint() === beforeFinalAudio, 'completed binary audio recovered again');
 
@@ -90,8 +89,7 @@ export async function runRuntimeEvals() {
       && message.data?.text?.includes('法比安')
       && message.data?.text?.includes('亚马尔'), 8_000, beforeFollowUp);
     assert(followUp.data.text.includes('亚马尔'), `follow-up must mention pre-assist: ${followUp.data.text}`);
-    await socket.waitFor((message) => message.type === 'voice_audio'
-      && message.traceId === followUp.data.traceId, 8_000, beforeFollowUp);
+    await socket.waitFor((message) => isAudioMetadata(message, followUp.data.traceId), 8_000, beforeFollowUp);
     await socket.waitForBinary(3_000, beforeFollowUpAudio);
     socket.send({ type: 'reply_displayed', traceId: followUp.data.traceId });
     socket.send({ type: 'voice_playback', traceId: followUp.data.traceId, state: 'completed' });
@@ -124,8 +122,7 @@ export async function runRuntimeEvals() {
     const terminalReply = await socket.waitFor((message) => message.type === 'event'
       && message.event === 'qiuqiu_reply'
       && message.data?.eventId === terminalEvent.event.id, 8_000, beforeTerminalEvent);
-    await socket.waitFor((message) => message.type === 'voice_audio'
-      && message.traceId === terminalReply.data.traceId, 8_000, beforeTerminalEvent);
+    await socket.waitFor((message) => isAudioMetadata(message, terminalReply.data.traceId), 8_000, beforeTerminalEvent);
     await socket.waitForBinary(3_000, beforeTerminalAudio);
 
     const beforeTerminalBarrier = socket.checkpoint();
@@ -144,7 +141,7 @@ export async function runRuntimeEvals() {
       && message.event === 'qiuqiu_reply'
       && message.data?.traceId === terminalReply.data.traceId, beforeTerminalReconnect,
     'terminal reply recovered again');
-    socket.assertNone((message) => message.type === 'voice_audio', beforeTerminalReconnect,
+    socket.assertNone((message) => message.type === 'voice_audio' || message.type === 'voice_stream_start', beforeTerminalReconnect,
       'terminal audio metadata recovered again');
     assert(socket.binaryCheckpoint() === beforeTerminalReconnectAudio,
       'terminal binary audio recovered again');
@@ -200,6 +197,39 @@ export async function runRuntimeEvals() {
       && message.data?.text?.includes('0-0'), 8_000, beforeCorrectedQuestion);
     assert(!corrected.data.text.includes('1-0'), `corrected answer leaked old score: ${corrected.data.text}`);
     socket.send({ type: 'reply_displayed', traceId: corrected.data.traceId });
+
+    const beforeQuietPref = socket.checkpoint();
+    socket.send({ type: 'set_preferences', userId: 'runtime-fan', talkativeness: 'quiet' });
+    const quietPref = await socket.waitFor((message) => message.type === 'preferences', 3_000, beforeQuietPref);
+    assert(quietPref.talkativeness === 'quiet' && quietPref.source === 'client',
+      `set_preferences response mismatch: ${JSON.stringify(quietPref)}`);
+
+    const beforeInvalidPref = socket.checkpoint();
+    socket.send({ type: 'set_preferences', userId: 'runtime-fan', talkativeness: 'loud' });
+    const invalidPref = await socket.waitFor((message) => message.type === 'preferences', 3_000, beforeInvalidPref);
+    assert(invalidPref.talkativeness === 'quiet', `invalid talkativeness overwrote preference: ${JSON.stringify(invalidPref)}`);
+
+    const beforeLegacySpeech = socket.checkpoint();
+    socket.send({ type: 'user_speech', userId: 'runtime-fan', text: '在吗', talkativeness: 'active' });
+    const legacyPref = await socket.waitFor((message) => message.type === 'preferences' && message.source === 'client', 3_000, beforeLegacySpeech);
+    assert(legacyPref.talkativeness === 'active', `legacy user_speech talkativeness ignored: ${JSON.stringify(legacyPref)}`);
+    const legacyReply = await socket.waitFor((message) => message.type === 'event' && message.event === 'qiuqiu_reply', 8_000, beforeLegacySpeech);
+    socket.send({ type: 'reply_displayed', traceId: legacyReply.data.traceId });
+
+    const beforeControl = socket.checkpoint();
+    socket.send({ type: 'user_speech', userId: 'runtime-fan', text: '安静模式' });
+    const controlReply = await socket.waitFor((message) => message.type === 'event'
+      && message.event === 'qiuqiu_reply'
+      && message.data?.text?.includes('少说'), 8_000, beforeControl);
+    assert(controlReply.data?.text?.includes('少说'), `control command confirmation missing: ${JSON.stringify(controlReply)}`);
+    socket.send({ type: 'reply_displayed', traceId: controlReply.data.traceId });
+    const controlPref = await socket.waitFor((message) => message.type === 'preferences' && message.source === 'control_command', 3_000, beforeControl);
+    assert(controlPref.talkativeness === 'quiet', `control command preference push mismatch: ${JSON.stringify(controlPref)}`);
+
+    const beforeRestore = socket.checkpoint();
+    socket.send({ type: 'set_preferences', userId: 'runtime-fan', talkativeness: 'normal' });
+    const restored = await socket.waitFor((message) => message.type === 'preferences', 3_000, beforeRestore);
+    assert(restored.talkativeness === 'normal', `preference restore mismatch: ${JSON.stringify(restored)}`);
 
     return {
       suite: 'runtime-e2e',
@@ -354,6 +384,11 @@ function once(target, event, timeoutMs) {
     target.addEventListener(event, success, { once: true });
     target.addEventListener('error', failure, { once: true });
   });
+}
+
+function isAudioMetadata(message, traceId) {
+  if (message.traceId !== traceId) return false;
+  return message.type === 'voice_audio' || message.type === 'voice_stream_start';
 }
 
 function assert(condition, message) {

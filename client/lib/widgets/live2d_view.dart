@@ -48,7 +48,6 @@ class Live2dViewState extends State<Live2dView> {
   Map<String, dynamic>? _pendingLipsyncTimeline;
   int? _pendingLipsyncSegment;
   bool _lipsyncActive = false;
-  bool _lipsyncPaused = false;
 
   void setLipsyncTimeline({
     required String traceId,
@@ -67,7 +66,6 @@ class Live2dViewState extends State<Live2dView> {
     _pendingLipsyncTimeline = payload;
     _pendingLipsyncSegment = segmentIndex;
     _lipsyncActive = false;
-    _lipsyncPaused = false;
     if (kIsWeb) {
       live2d_bridge.sendLipsyncTimeline(
         traceId: traceId,
@@ -85,7 +83,6 @@ class Live2dViewState extends State<Live2dView> {
   void startLipsync({int? segmentIndex, int clockOffsetMs = 0}) {
     final target = segmentIndex ?? _pendingLipsyncSegment ?? 0;
     _lipsyncActive = true;
-    _lipsyncPaused = false;
     if (kIsWeb) {
       live2d_bridge.sendLipsyncStart(
         segmentIndex: target,
@@ -99,7 +96,6 @@ class Live2dViewState extends State<Live2dView> {
   }
 
   void pauseLipsync() {
-    _lipsyncPaused = true;
     if (kIsWeb) {
       live2d_bridge.sendLipsyncPause();
       return;
@@ -110,7 +106,6 @@ class Live2dViewState extends State<Live2dView> {
   }
 
   void resumeLipsync({int clockOffsetMs = 0}) {
-    _lipsyncPaused = false;
     _lipsyncActive = true;
     if (kIsWeb) {
       live2d_bridge.sendLipsyncResume(clockOffsetMs: clockOffsetMs);
@@ -125,7 +120,6 @@ class Live2dViewState extends State<Live2dView> {
     _pendingLipsyncTimeline = null;
     _pendingLipsyncSegment = null;
     _lipsyncActive = false;
-    _lipsyncPaused = false;
     if (kIsWeb) {
       live2d_bridge.sendLipsyncStop();
       return;

@@ -220,7 +220,7 @@ class AudioPlayerService {
     }
     try {
       await _initialize();
-      final wav = stream.pendingWavs.removeFirst();
+      final wav = stream.pendingWavs.removeAt(0);
       final source = await _soloud!.loadMem(
         'qiuqiu-stream-${stream.traceId}.wav',
         wav,

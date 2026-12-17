@@ -1,22 +1,25 @@
 package observability
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Redaction patterns mirror scripts/evals/redact.mjs so logs and eval
@@ -247,11 +250,8 @@ type TracerConfig struct {
 	Exporter     string // "", "none", "memory", "stdout", "jsonl", "otlp"
 	File         string
 	OTLPEndpoint string
-}
-
-type otlpExporter struct {
-	endpoint string
-	client   *http.Client
+	// OTelExporter optionally injects an OpenTelemetry SpanExporter (used by tests).
+	OTelExporter sdktrace.SpanExporter
 }
 
 type Tracer struct {
@@ -261,18 +261,18 @@ type Tracer struct {
 	records  []SpanRecord
 	max      int
 	writer   io.WriteCloser
-	otlp     *otlpExporter
-	otlpWait []SpanRecord
+	provider *sdktrace.TracerProvider
+	otel     trace.Tracer
 }
 
 func NewTracer(cfg TracerConfig) *Tracer {
 	tracer := &Tracer{service: cfg.Service, max: 500}
 	exporter := strings.ToLower(strings.TrimSpace(cfg.Exporter))
-	if exporter == "" {
-		if strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) != "" || strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")) != "" {
-			exporter = "otlp"
-		}
+	if exporter == "" && (strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) != "" || strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")) != "") {
+		exporter = "otlp"
 	}
+	var spanExporters []sdktrace.SpanExporter
+	var batchExporters []sdktrace.SpanExporter
 	switch exporter {
 	case "stdout":
 		tracer.writer = nopWriteCloser{os.Stdout}
@@ -284,19 +284,30 @@ func NewTracer(cfg TracerConfig) *Tracer {
 			}
 		}
 	case "otlp":
-		endpoint := strings.TrimSpace(cfg.OTLPEndpoint)
-		if endpoint == "" {
-			endpoint = strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
-			if endpoint == "" {
-				endpoint = strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
-			}
-			if endpoint != "" && !strings.HasSuffix(endpoint, "/v1/traces") {
-				endpoint = strings.TrimRight(endpoint, "/") + "/v1/traces"
-			}
+		options := []otlptracehttp.Option{}
+		if endpoint := strings.TrimSpace(cfg.OTLPEndpoint); endpoint != "" {
+			options = append(options, otlptracehttp.WithEndpointURL(endpoint))
 		}
-		if endpoint != "" {
-			tracer.otlp = &otlpExporter{endpoint: endpoint, client: &http.Client{Timeout: 3 * time.Second}}
+		if otlpExporter, err := otlptracehttp.New(context.Background(), options...); err == nil {
+			batchExporters = append(batchExporters, otlpExporter)
 		}
+	}
+	if cfg.OTelExporter != nil {
+		spanExporters = append(spanExporters, cfg.OTelExporter)
+	}
+	if len(spanExporters) > 0 || len(batchExporters) > 0 {
+		providerOptions := []sdktrace.TracerProviderOption{
+			sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", cfg.Service))),
+		}
+		for _, exporter := range spanExporters {
+			providerOptions = append(providerOptions, sdktrace.WithSyncer(exporter))
+		}
+		for _, exporter := range batchExporters {
+			providerOptions = append(providerOptions, sdktrace.WithBatcher(exporter))
+		}
+		provider := sdktrace.NewTracerProvider(providerOptions...)
+		tracer.provider = provider
+		tracer.otel = provider.Tracer("qiuqiu")
 	}
 	return tracer
 }
@@ -351,9 +362,6 @@ func (tracer *Tracer) export(record SpanRecord) {
 		tracer.records = tracer.records[len(tracer.records)-tracer.max:]
 	}
 	writer := tracer.writer
-	if tracer.otlp != nil {
-		tracer.otlpWait = append(tracer.otlpWait, record)
-	}
 	tracer.mu.Unlock()
 	if writer != nil {
 		encoded, err := json.Marshal(record)
@@ -364,113 +372,6 @@ func (tracer *Tracer) export(record SpanRecord) {
 	}
 }
 
-func (tracer *Tracer) flushOTLP(ctx context.Context) error {
-	if tracer == nil {
-		return nil
-	}
-	tracer.mu.Lock()
-	exporter := tracer.otlp
-	records := append([]SpanRecord(nil), tracer.otlpWait...)
-	tracer.otlpWait = nil
-	tracer.mu.Unlock()
-	if exporter == nil || len(records) == 0 {
-		return nil
-	}
-	body, err := json.Marshal(otlpPayload(tracer.service, records))
-	if err != nil {
-		return nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, exporter.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := exporter.client.Do(req)
-	if err != nil {
-		return nil
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	return nil
-}
-
-func otlpID(value string) string {
-	trimmed := strings.ToLower(strings.TrimSpace(value))
-	if len(trimmed) == 32 {
-		if _, err := hex.DecodeString(trimmed); err == nil {
-			return trimmed
-		}
-	}
-	digest := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(digest[:16])
-}
-
-func otlpSpanID(value string) string {
-	trimmed := strings.ToLower(strings.TrimSpace(value))
-	if len(trimmed) == 16 {
-		if _, err := hex.DecodeString(trimmed); err == nil {
-			return trimmed
-		}
-	}
-	digest := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(digest[:8])
-}
-
-func otlpAttributeValue(value any) map[string]any {
-	switch typed := value.(type) {
-	case string:
-		return map[string]any{"stringValue": typed}
-	case bool:
-		return map[string]any{"boolValue": typed}
-	case int:
-		return map[string]any{"intValue": strconv.Itoa(typed)}
-	case int64:
-		return map[string]any{"intValue": strconv.FormatInt(typed, 10)}
-	case float64:
-		return map[string]any{"doubleValue": typed}
-	default:
-		return map[string]any{"stringValue": fmt.Sprint(typed)}
-	}
-}
-
-func otlpPayload(service string, records []SpanRecord) map[string]any {
-	spans := make([]map[string]any, 0, len(records))
-	for _, record := range records {
-		attributes := make([]map[string]any, 0, len(record.Attributes)+1)
-		for key, value := range record.Attributes {
-			attributes = append(attributes, map[string]any{"key": key, "value": otlpAttributeValue(value)})
-		}
-		attributes = append(attributes, map[string]any{"key": "qiuqiu.businessTraceId", "value": map[string]any{"stringValue": record.TraceID}})
-		statusCode := 1
-		if record.Status == "error" {
-			statusCode = 2
-		}
-		span := map[string]any{
-			"traceId": otlpID(record.TraceID), "spanId": otlpSpanID(record.SpanID),
-			"name": record.Name, "kind": 1,
-			"startTimeUnixNano": strconv.FormatInt(record.StartedAt.UnixNano(), 10),
-			"endTimeUnixNano":   strconv.FormatInt(record.EndedAt.UnixNano(), 10),
-			"attributes":        attributes,
-			"status":            map[string]any{"code": statusCode, "message": record.Error},
-		}
-		if record.ParentSpanID != "" {
-			span["parentSpanId"] = otlpSpanID(record.ParentSpanID)
-		}
-		spans = append(spans, span)
-	}
-	return map[string]any{
-		"resourceSpans": []map[string]any{{
-			"resource": map[string]any{"attributes": []map[string]any{{
-				"key": "service.name", "value": map[string]any{"stringValue": service},
-			}}},
-			"scopeSpans": []map[string]any{{
-				"scope": map[string]any{"name": "qiuqiu"},
-				"spans": spans,
-			}},
-		}},
-	}
-}
-
 func (tracer *Tracer) Shutdown(ctx context.Context) error {
 	if tracer == nil {
 		return nil
@@ -478,13 +379,15 @@ func (tracer *Tracer) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := tracer.flushOTLP(ctx); err != nil {
-		return err
-	}
 	tracer.mu.Lock()
+	provider := tracer.provider
 	writer := tracer.writer
 	tracer.writer = nil
 	tracer.mu.Unlock()
+	if provider != nil {
+		// Best-effort flush: a missing collector must not break graceful shutdown.
+		_ = provider.Shutdown(ctx)
+	}
 	if writer != nil {
 		return writer.Close()
 	}
@@ -509,10 +412,11 @@ type spanContext struct {
 }
 
 type Span struct {
-	tracer *Tracer
-	record SpanRecord
-	ended  bool
-	mu     sync.Mutex
+	tracer   *Tracer
+	record   SpanRecord
+	otelSpan trace.Span
+	ended    bool
+	mu       sync.Mutex
 }
 
 func randomID() string {
@@ -563,8 +467,36 @@ func StartSpan(ctx context.Context, name string, attrs ...any) (context.Context,
 		record.Attributes[key] = sanitizeValue(attrs[index+1])
 	}
 	span := &Span{tracer: tracer, record: record}
+	if tracer.otel != nil {
+		otelAttrs := make([]attribute.KeyValue, 0, len(record.Attributes)+1)
+		for key, value := range record.Attributes {
+			otelAttrs = append(otelAttrs, otelAttribute(key, value))
+		}
+		otelAttrs = append(otelAttrs, attribute.String("qiuqiu.business_trace_id", record.TraceID))
+		otelCtx, otelSpan := tracer.otel.Start(ctx, name, trace.WithAttributes(otelAttrs...))
+		span.otelSpan = otelSpan
+		ctx = context.WithValue(otelCtx, spanContextKey{}, spanContext{traceID: record.TraceID, spanID: spanID})
+		return ctx, span
+	}
 	ctx = context.WithValue(ctx, spanContextKey{}, spanContext{traceID: record.TraceID, spanID: spanID})
 	return ctx, span
+}
+
+func otelAttribute(key string, value any) attribute.KeyValue {
+	switch typed := value.(type) {
+	case string:
+		return attribute.String(key, typed)
+	case bool:
+		return attribute.Bool(key, typed)
+	case int:
+		return attribute.Int(key, typed)
+	case int64:
+		return attribute.Int64(key, typed)
+	case float64:
+		return attribute.Float64(key, typed)
+	default:
+		return attribute.String(key, fmt.Sprint(typed))
+	}
 }
 
 func sanitizeValue(value any) any {
@@ -590,7 +522,11 @@ func (span *Span) SetAttribute(key string, value any) {
 	if span.record.Attributes == nil {
 		span.record.Attributes = map[string]any{}
 	}
-	span.record.Attributes[key] = sanitizeValue(value)
+	sanitized := sanitizeValue(value)
+	span.record.Attributes[key] = sanitized
+	if span.otelSpan != nil {
+		span.otelSpan.SetAttributes(otelAttribute(key, sanitized))
+	}
 }
 
 func (span *Span) End(err error) {
@@ -611,8 +547,19 @@ func (span *Span) End(err error) {
 	} else {
 		span.record.Status = "ok"
 	}
+	otelSpan := span.otelSpan
+	record := span.record
 	span.mu.Unlock()
-	span.tracer.export(span.record)
+	if otelSpan != nil {
+		if err != nil {
+			otelSpan.RecordError(err)
+			otelSpan.SetStatus(codes.Error, Redact(err.Error()))
+		} else {
+			otelSpan.SetStatus(codes.Ok, "")
+		}
+		otelSpan.End()
+	}
+	span.tracer.export(record)
 }
 
 func (span *Span) Record() SpanRecord {

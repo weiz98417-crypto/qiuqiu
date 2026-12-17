@@ -11,7 +11,7 @@
 - [x] 2.1 新增 `internal/contextasm`：实现命名 Block、受保护块、目标/硬上限预估、固定裁剪顺序（recent_turns → memories → 可选摘要）、确定性快照哈希与 token 估算；验证：单测覆盖全量块、边界预算、保护块不可裁、超硬上限失败、相同输入哈希稳定、空/超长内容。
 - [x] 2.2 将 `Agent.realizeReply` 的 prompt 构造迁移到 `contextasm`：构造人格/表达规则、关系状态/边界/修复/调侃许可、情绪、事实锚点/主张、记忆/未完话题、近期对话、内容策略与用户输入块，并保持与现有 prompt 语义等价；验证：现有 realizer/companion 测试与 13 个离线评测全绿，新增测试断言保护块内容始终出现在发送给模型的 messages 中。
 - [x] 2.3 新增迁移 `039_agent_runtime_trace.sql` 为 `agent_traces` 添加 `runtime JSONB`，扩展 `Trace`/`RuntimeTrace`/内存与 Postgres Trace 读写及列表/查询；验证：内存单测 + PostgreSQL 集成测试（有 DATABASE_URL 时）读写旧记录与新字段兼容，迁移在 038 之后成功执行。
-- [ ] 2.4 更新导播台 `operator.html` Trace 视图展示 prompt bundle、上下文块摘要/token/裁剪与模型调用信息（只读、脱敏，不展示 key 或原始敏感 prompt）；验证：浏览器走查或 Playwright 断言新 Trace 显示这些字段且旧 Trace 不报错。
+- [x] 2.4 更新导播台 `operator.html` Trace 视图展示 prompt bundle、上下文块摘要/token/裁剪与模型调用信息（只读、脱敏，不展示 key 或原始敏感 prompt）；验证：浏览器走查或 Playwright 断言新 Trace 显示这些字段且旧 Trace 不报错。
 
 ## 3. 模型网关与调用账本
 
@@ -28,7 +28,7 @@
 ## 5. 结构化日志、OTel、就绪检查与优雅关闭
 
 - [x] 5.1 新增 `internal/observability` 日志封装（slog JSON/text、级别配置、关联字段、脱敏 helper）并替换 `cmd/server` 与关键服务中的 `log.Printf`；验证：单测断言 JSON 字段与 key/token/Authorization 脱敏，`grep` 确认高频路径不再直接使用裸 `log.Printf` 打印敏感上下文。
-- [ ] 5.2 接入 OpenTelemetry Go SDK（默认 noop，本地 stdout/JSONL 与标准 OTLP env 可选），在回合、模型调用、TTS/投递、WS 连接打 span 并关联业务 trace/signal/delivery 标识；验证：使用内存/测试 exporter 的单测断言 span 名称、属性与父子关系；未配置 collector 时测试与本地启动不报错；优雅关闭时 flush。
+- [x] 5.2 接入 OpenTelemetry Go SDK（默认 noop，本地 stdout/JSONL 与标准 OTLP env 可选），在回合、模型调用、TTS/投递、WS 连接打 span 并关联业务 trace/signal/delivery 标识；验证：使用内存/测试 exporter 的单测断言 span 名称、属性与父子关系；未配置 collector 时测试与本地启动不报错；优雅关闭时 flush。
 - [x] 5.3 保持 `/health` 兼容并新增 `/ready`（Postgres Ping、存储/熔断/供应商配置摘要，存储故障返回 503，无付费外部调用）；实现信号驱动的优雅关闭（HTTP Shutdown 超时、取消后台循环、关闭 store/tracer）；验证：单测/集成测试覆盖健康、就绪降级/恢复、关闭期间在途请求处理与 goroutine 退出，无泄漏警告。
 
 ## 6. 文档与集成验证

@@ -19,7 +19,7 @@
 - [x] 3.1 扩展 `llm.Client` 流式调用并让 `LLMReplyRealizer` 实现流式接口（保留旧 `Realize` 兼容整段路径）；验证：单测用 SSE 假服务覆盖 token 流、空输出、超时、上游断流，现有 realizer 测试保持通过。
 - [x] 3.2 将 `validateRealizedText`/`validateRealizedConversationTurn` 拆分为句级 + 累计校验器，逐条对齐现有规则；为 `Agent.realizeReply` 增加流式路径，带 `RequiredAnchors` 或 `FactMode` 非 none 的回合继续整段校验，所有事实意图仍绕过 realizer；验证：规则矩阵单测覆盖原有全部禁用规则、累计字数/句数/问句/重复/锚点/presence-only，并对“锚点/事实回合绝不进入未校验流式”做断言。
 - [x] 3.3 实现流式校验失败处理：未下发内容→确定底稿完整替换；已下发→停止生成、取消/淡出未播音频、发送最终底稿文本修订、Trace 记录规则/句序号/失败结果；验证：单测分别断言首句前失败、首句后失败、上游中断与高风险事实错误的安全纠正行为。
-- [ ] 3.4 实现 `qiuqiu_reply` 渐进修订协议（`streaming`、`revision`、`final`、fallback），并让客户端按 traceId/deliveryKey 应用更高 revision、忽略过期/重复、最终替换字幕；验证：Go 协议测试 + 客户端/Dart 测试覆盖 revision 顺序、乱序、final 替换与去重兼容。
+- [x] 3.4 实现 `qiuqiu_reply` 渐进修订协议（`streaming`、`revision`、`final`、fallback），并让客户端按 traceId/deliveryKey 应用更高 revision、忽略过期/重复、最终替换字幕；验证：Go 协议测试 + 客户端/Dart 测试覆盖 revision 顺序、乱序、final 替换与去重兼容。
 
 ## 4. 服务端口型时间线与元数据
 
@@ -28,17 +28,17 @@
 
 ## 5. 客户端流式播放、协议与打断
 
-- [ ] 5.1 新增 `StreamingAudioPlayer` 抽象与 Web 实现（Web Audio API 调度 24kHz PCM16 分片、抖动缓冲、无缝衔接、播放时钟/漂移回调、淡出打断、用户手势解锁）；验证：Dart/Web 单测与 Playwright 走查，断言首片、顺序、暂停/恢复、打断清空与结束后状态。
-- [ ] 5.2 实现原生（SoLoud）流式/段级排队播放与 `stopWithFade`，不支持流式时退化为段级 WAV 队列并保持段级口型时间；验证：`dart analyze lib test`、`flutter test` 与（环境允许时）`flutter build apk --debug` 通过，并记录手动验收项。
-- [ ] 5.3 扩展 `match_session_controller.dart` 与 `match_screen.dart`：处理 `voice_stream_start/voice_audio_chunk/voice_stream_end`、按段/块排序去重、tombstone 丢弃迟到分片、静音回 `skipped`、打断/新输入/退出清理队列并回 `voice_playback interrupted`；保留旧 `voice_audio` 整段播放兼容；验证：纯 Dart 单测覆盖乱序/重复/迟到/静音/打断/重连，旧 `voice_audio` 路径测试保持通过。
+- [x] 5.1 新增 `StreamingAudioPlayer` 抽象与 Web 实现（Web Audio API 调度 24kHz PCM16 分片、抖动缓冲、无缝衔接、播放时钟/漂移回调、淡出打断、用户手势解锁）；验证：Dart/Web 单测与 Playwright 走查，断言首片、顺序、暂停/恢复、打断清空与结束后状态。
+- [x] 5.2 实现原生（SoLoud）流式/段级排队播放与 `stopWithFade`，不支持流式时退化为段级 WAV 队列并保持段级口型时间；验证：`dart analyze lib test`、`flutter test` 与（环境允许时）`flutter build apk --debug` 通过，并记录手动验收项。
+- [x] 5.3 扩展 `match_session_controller.dart` 与 `match_screen.dart`：处理 `voice_stream_start/voice_audio_chunk/voice_stream_end`、按段/块排序去重、tombstone 丢弃迟到分片、静音回 `skipped`、打断/新输入/退出清理队列并回 `voice_playback interrupted`；保留旧 `voice_audio` 整段播放兼容；验证：纯 Dart 单测覆盖乱序/重复/迟到/静音/打断/重连，旧 `voice_audio` 路径测试保持通过。
 
 ## 6. Live2D 口型桥接与呈现
 
-- [ ] 6.1 修改 `client/assets/live2d/live2d.html`：移除随机 `ParamJawOpen` 逻辑，新增口型时间线设置/启动/暂停/恢复/停止 API，按播放时钟应用 `ParamMouthOpenY/ParamMouthForm`、clamp 与平滑闭嘴，兼容现有 `qiuqiu-live2d-state`；验证：Playwright/JS 测试或调试页记录断言表情/动作不被覆盖、打断后闭嘴、无时间线时保持保守闭合。
-- [ ] 6.2 扩展 Web 与原生 Live2D 桥（`live2d_bridge_web.dart`、`live2d_view.dart`）在音频段起播/暂停/恢复/打断/结束时传递时间线与时钟，忽略过期 `traceId/segmentIndex`，模型未 ready 时缓存并重放；验证：Dart 单测/Widget 测试与 Playwright 端到端验证桥接消息顺序与清理。
+- [x] 6.1 修改 `client/assets/live2d/live2d.html`：移除随机 `ParamJawOpen` 逻辑，新增口型时间线设置/启动/暂停/恢复/停止 API，按播放时钟应用 `ParamMouthOpenY/ParamMouthForm`、clamp 与平滑闭嘴，兼容现有 `qiuqiu-live2d-state`；验证：Playwright/JS 测试或调试页记录断言表情/动作不被覆盖、打断后闭嘴、无时间线时保持保守闭合。
+- [x] 6.2 扩展 Web 与原生 Live2D 桥（`live2d_bridge_web.dart`、`live2d_view.dart`）在音频段起播/暂停/恢复/打断/结束时传递时间线与时钟，忽略过期 `traceId/segmentIndex`，模型未 ready 时缓存并重放；验证：Dart 单测/Widget 测试与 Playwright 端到端验证桥接消息顺序与清理。
 
 ## 7. 文档、评测与验收
 
 - [x] 7.1 更新 `README.md`、`backend/.env.example`、`docker-compose.yml` 与 `docs/evals/README.md`（Breeze 配置变量名、MiMo TTS 移除、流式语音/口型行为与降级说明，不写任何密钥）；验证：文档与实际配置/接口逐项对照。
 - [x] 7.2 增加可复现的 mock Breeze 评测夹具与真实 Breeze opt-in 冒烟脚本（从本地 `backend/.env` 读取 key，记录首片/总耗时/时间戳统计到 `artifacts/evals/`，不输出 key）；验证：默认离线测试走 mock 通过，显式启用时本机真实冒烟记录可读且脱敏。
-- [ ] 7.3 补齐 Go/Dart/Playwright 回归用例（流式顺序、打断、静音跳过、校验失败替换、旧 `voice_audio` 兼容、口型时间线），并运行 `go test ./...`、`flutter test`（若环境可用）、`node scripts/evals/run.mjs --tier offline`（与 PR 级浏览器回归）；验证：所有用例通过并在报告/artifacts 中留下记录。
+- [x] 7.3 补齐 Go/Dart/Playwright 回归用例（流式顺序、打断、静音跳过、校验失败替换、旧 `voice_audio` 兼容、口型时间线），并运行 `go test ./...`、`flutter test`（若环境可用）、`node scripts/evals/run.mjs --tier offline`（与 PR 级浏览器回归）；验证：所有用例通过并在报告/artifacts 中留下记录。
