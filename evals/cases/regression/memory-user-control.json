@@ -1,0 +1,108 @@
+{
+  "version": "2026-12",
+  "id": "regression.memory-user-control",
+  "suite": "regression",
+  "domain": "memory",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": [
+    "memory",
+    "user-control",
+    "privacy",
+    "delete"
+  ],
+  "summary": "用户记忆列表、单条硬删除、清空确认、跨用户拒绝与隐私删除锁：删除后不再召回且清空无残留。",
+  "config": {
+    "homeTeam": "西班牙",
+    "awayTeam": "德国"
+  },
+  "turns": [
+    {
+      "id": "seed-taste",
+      "userId": "control-user",
+      "text": "我更吃高位压迫这一套",
+      "expect": {}
+    },
+    {
+      "id": "seed-thread",
+      "userId": "control-user",
+      "text": "定位球防守，下场接着聊",
+      "expect": {}
+    },
+    {
+      "id": "seed-boundary",
+      "userId": "control-user",
+      "text": "别问工作细节",
+      "expect": {}
+    }
+  ],
+  "memoryControl": {
+    "userId": "control-user",
+    "otherUserId": "control-other",
+    "steps": [
+      {
+        "action": "list",
+        "expectTotal": 3
+      },
+      {
+        "action": "delete_kind_cross_user",
+        "kind": "taste_evidence",
+        "expectError": "not_found"
+      },
+      {
+        "action": "list",
+        "expectTotal": 3
+      },
+      {
+        "action": "delete_kind",
+        "kind": "taste_evidence"
+      },
+      {
+        "action": "list",
+        "expectTotal": 2,
+        "forbidKinds": [
+          "taste_evidence"
+        ]
+      },
+      {
+        "action": "recall",
+        "matchId": "eval-memory-user-control-m2",
+        "text": "这场高位压迫怎么看",
+        "expectMemoryCount": 0
+      },
+      {
+        "action": "clear_no_confirm",
+        "expectError": "confirmation_required"
+      },
+      {
+        "action": "list",
+        "expectTotal": 2
+      },
+      {
+        "action": "clear",
+        "expectDeletedCount": 2
+      },
+      {
+        "action": "list",
+        "expectTotal": 0
+      },
+      {
+        "action": "recall",
+        "matchId": "eval-memory-user-control-m3",
+        "text": "还记得高位压迫吗",
+        "expectMemoryCount": 0
+      },
+      {
+        "action": "privacy_delete"
+      },
+      {
+        "action": "list",
+        "expectError": "data_deleted"
+      }
+    ]
+  },
+  "final": {
+    "minimumTraces": 3
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "version": "2026-12",
+  "id": "regression.memory-match-episode-revocation",
+  "suite": "regression",
+  "domain": "memory",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": [
+    "memory",
+    "match_episode",
+    "revocation"
+  ],
+  "summary": "阶段节点生成的 match_episode 在进球被撤销后移除被撤销事实，不再出现在后续召回摘要中。",
+  "config": {
+    "homeTeam": "西班牙",
+    "awayTeam": "德国"
+  },
+  "events": [
+    {
+      "key": "goal-1",
+      "event": {
+        "eventType": "goal",
+        "period": "first_half",
+        "clock": "20:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "playerName": "佩德里",
+        "score": {
+          "home": 1,
+          "away": 0
+        },
+        "intensity": 5,
+        "description": "佩德里禁区内破门。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 1,
+        "confirmed": true
+      }
+    },
+    {
+      "key": "fulltime",
+      "event": {
+        "eventType": "fulltime",
+        "period": "fulltime",
+        "clock": "90:00",
+        "score": {
+          "home": 1,
+          "away": 0
+        },
+        "intensity": 3,
+        "description": "全场结束。",
+        "proactiveText": "全场结束了。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 2,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "episode-fan",
+        "mustMention": [
+          "全场结束"
+        ],
+        "reason": "relationship_match_reaction"
+      }
+    },
+    {
+      "key": "revoke-goal",
+      "revoke": "goal-1",
+      "event": {
+        "eventType": "goal"
+      },
+      "proactive": {
+        "userId": "episode-fan",
+        "mustMention": [
+          "佩德里"
+        ],
+        "reason": "relationship_match_reaction"
+      }
+    }
+  ],
+  "turns": [
+    {
+      "id": "recall-after-revoke",
+      "userId": "episode-fan",
+      "matchId": "eval-memory-match-episode-revocation-other",
+      "text": "还记得上次那场西班牙吗",
+      "expect": {
+        "recalledMemoryKinds": [
+          "match_episode"
+        ],
+        "recalledMemoryMustNotMention": [
+          "佩德里"
+        ],
+        "memoryRecallDegraded": true
+      }
+    }
+  ],
+  "final": {
+    "minimumTraces": 3
+  }
+}

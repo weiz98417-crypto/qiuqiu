@@ -241,9 +241,9 @@ func (realizer *LLMReplyRealizer) buildMessages(req RealizationRequest) ([]llm.M
 }
 
 func formatRelationshipMemories(memories []relationship.RelationshipMemory) string {
-	formatted := make([]string, 0, 2)
+	formatted := make([]string, 0, 3)
 	for _, memory := range memories {
-		if len(formatted) == 2 {
+		if len(formatted) == 3 {
 			break
 		}
 		switch memory.Kind {
@@ -265,6 +265,11 @@ func formatRelationshipMemories(memories []relationship.RelationshipMemory) stri
 			var payload relationship.SharedMomentMemoryPayload
 			if json.Unmarshal(memory.Payload, &payload) == nil && payload.Summary != "" {
 				formatted = append(formatted, "共同瞬间"+payload.Summary)
+			}
+		case relationship.MemoryKindMatchEpisode:
+			var payload relationship.MatchEpisodePayload
+			if json.Unmarshal(memory.Payload, &payload) == nil && payload.Summary != "" && !payload.Revoked {
+				formatted = append(formatted, "比赛回忆"+payload.Summary)
 			}
 		}
 	}

@@ -164,6 +164,28 @@
         "contract.streaming-voice-tts-fallback",
         "contract.streaming-voice-interrupt"
       ]
+    },
+    {
+      "id": "memory.hybrid-recall",
+      "domain": "memory",
+      "title": "跨比赛关系记忆混合召回、match_episode 阶段摘要与无 embedding 降级",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": [
+        "regression.memory-hybrid-recall",
+        "regression.memory-match-episode",
+        "regression.memory-match-episode-revocation"
+      ]
+    },
+    {
+      "id": "memory.user-control",
+      "domain": "memory",
+      "title": "用户记忆查看、单条删除、清空、跨用户隔离与隐私删除",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": [
+        "regression.memory-user-control"
+      ]
     }
   ]
 }

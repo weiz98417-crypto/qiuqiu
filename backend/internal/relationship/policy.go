@@ -80,6 +80,9 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		return nil, []string{"shared_match_recorded"}
 	}
 	if signal.Kind == SignalMatchEvent && signal.Match != nil {
+		if signal.Match.EpisodeOnly {
+			return nil, []string{"match_episode_fact_update"}
+		}
 		updateAffect(&state.Match.Affect, *signal.Match, now)
 		if !signal.Match.OutputAllowed {
 			return []CommunicationAct{ActSilence}, []string{"match_event_observed_output_disabled"}

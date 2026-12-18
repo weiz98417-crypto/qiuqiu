@@ -23,6 +23,7 @@ const (
 	KindMediaDelivery  Kind = "media_delivery"
 	KindPlaybackResult Kind = "playback_result"
 	KindTurnStale      Kind = "turn_stale"
+	KindMemoryControl  Kind = "memory_control"
 )
 
 var (
@@ -54,6 +55,9 @@ type Event struct {
 	TracePayload   json.RawMessage                `json:"trace,omitempty"`
 	Stale          bool                           `json:"stale,omitempty"`
 	Source         string                         `json:"source,omitempty"`
+	MemoryAction   string                         `json:"memoryAction,omitempty"`
+	MemoryKind     string                         `json:"memoryKind,omitempty"`
+	MemoryCount    int                            `json:"memoryCount,omitempty"`
 	CreatedAt      time.Time                      `json:"createdAt"`
 	ExpiresAt      time.Time                      `json:"expiresAt,omitempty"`
 }
@@ -163,14 +167,17 @@ func interactionEventRank(event Event) int {
 }
 
 func validateEvent(event Event) error {
-	if event.ID == "" || event.Kind == "" || event.UserID == "" || event.MatchID == "" {
+	if event.ID == "" || event.Kind == "" || event.UserID == "" {
+		return ErrInvalidEvent
+	}
+	if event.Kind != KindMemoryControl && event.MatchID == "" {
 		return ErrInvalidEvent
 	}
 	return nil
 }
 
 func sameEvent(left, right Event) bool {
-	if left.ID != right.ID || left.Kind != right.Kind || left.SignalID != right.SignalID || left.UserID != right.UserID || left.MatchID != right.MatchID || left.TraceID != right.TraceID || left.DecisionID != right.DecisionID || left.FactRevision != right.FactRevision || left.DeliveryKey != right.DeliveryKey || left.DeliveryState != right.DeliveryState || left.DeliveryReason != right.DeliveryReason || left.MediaType != right.MediaType || left.PlaybackState != right.PlaybackState || left.InputText != right.InputText || left.OutputText != right.OutputText || !reflect.DeepEqual(left.Decision, right.Decision) || !reflect.DeepEqual(left.Presentation, right.Presentation) || !sameTracePayload(left.TracePayload, right.TracePayload) || left.Stale != right.Stale || left.Source != right.Source || !left.ExpiresAt.Equal(right.ExpiresAt) {
+	if left.ID != right.ID || left.Kind != right.Kind || left.SignalID != right.SignalID || left.UserID != right.UserID || left.MatchID != right.MatchID || left.TraceID != right.TraceID || left.DecisionID != right.DecisionID || left.FactRevision != right.FactRevision || left.DeliveryKey != right.DeliveryKey || left.DeliveryState != right.DeliveryState || left.DeliveryReason != right.DeliveryReason || left.MediaType != right.MediaType || left.PlaybackState != right.PlaybackState || left.InputText != right.InputText || left.OutputText != right.OutputText || !reflect.DeepEqual(left.Decision, right.Decision) || !reflect.DeepEqual(left.Presentation, right.Presentation) || !sameTracePayload(left.TracePayload, right.TracePayload) || left.Stale != right.Stale || left.Source != right.Source || left.MemoryAction != right.MemoryAction || left.MemoryKind != right.MemoryKind || left.MemoryCount != right.MemoryCount || !left.ExpiresAt.Equal(right.ExpiresAt) {
 		return false
 	}
 	if len(left.FactIDs) != len(right.FactIDs) {

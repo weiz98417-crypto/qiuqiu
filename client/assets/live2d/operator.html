@@ -1484,6 +1484,15 @@
             </div>
           </section>
         </div>
+        <section class="settings-card" style="margin-top:16px">
+          <div class="settings-card-head">
+            <div class="panel-title"><span class="material-symbols-outlined" style="color:var(--primary)">history</span>记忆控制审计</div>
+            <span class="fact-pill" id="memoryAuditCount">0</span>
+          </div>
+          <div class="settings-card-body">
+            <div class="activity-list" id="memoryAuditList"><div class="muted">暂无记忆控制记录。</div></div>
+          </div>
+        </section>
       </section>
     </main>
   </div>
@@ -1627,6 +1636,7 @@ function setView(next) {
   if (activeView === 'traces') {
     loadMemoryPanel();
     loadTraces();
+    loadMemoryAudit();
   }
   syncMonitorTimer();
 }
@@ -3115,6 +3125,34 @@ async function loadTraces() {
   }
 }
 
+async function loadMemoryAudit() {
+  const host = $('memoryAuditList');
+  if (!host) return;
+  try {
+    const res = await fetch(`/api/matches/${encodeURIComponent(currentMatchId())}/memory-audit`, { headers: authHeaders() });
+    if (!res.ok) throw new Error((await res.text()).trim() || `请求失败 ${res.status}`);
+    const data = await res.json();
+    const events = data.events || [];
+    $('memoryAuditCount').textContent = String(events.length);
+    if (!events.length) {
+      host.innerHTML = '<div class="activity-row"><span class="muted">暂无记忆控制记录</span></div>';
+      return;
+    }
+    const actionLabel = (action) => action === 'delete' ? '删除单条' : action === 'clear' ? '清空全部' : (action || '操作');
+    const kindLabels = { taste_evidence: '偏好', open_thread: '未完话题', shared_moment: '共同瞬间', match_episode: '比赛回忆', boundary: '相处规则', procedure: '相处规则' };
+    host.innerHTML = events.slice(-10).reverse().map((event) => `
+      <div class="activity-row">
+        <span class="mono">${escapeHTML(formatTraceTime(event.createdAt))}</span>
+        <b>${escapeHTML(actionLabel(event.action))}</b>
+        <span>${escapeHTML(kindLabels[event.kind] || '已脱敏')}${(event.memoryIds || []).length ? ' · ' + escapeHTML((event.memoryIds || []).slice(0, 3).join(', ')) : ''}</span>
+        <span class="source-state ok">${escapeHTML(String(Number(event.count || (event.action === 'delete' ? 1 : 0))))} 条</span>
+      </div>
+    `).join('');
+  } catch (err) {
+    $('memoryAuditCount').textContent = '0';
+    host.innerHTML = `<div class="activity-row"><span class="muted">读取失败：${escapeHTML(err.message || 'unknown error')}</span></div>`;
+  }
+}
 async function loadMemoryPanel() {
   const snapshotHost = $('memorySnapshot');
   const eventsHost = $('memoryEvents');
@@ -3231,6 +3269,7 @@ function renderTraceDetail(trace) {
   const claim = trace.claim || null;
   const relationshipDecision = trace.relationshipDecision || null;
   const relationshipMemories = relationshipDecision?.memories || [];
+  const memoryRecall = trace.memoryRecall || null;
   const contextSnapshot = trace.contextSnapshot || null;
   const contextBlocks = contextSnapshot?.blocks || [];
   const modelCalls = trace.modelCalls || [];
@@ -3249,6 +3288,7 @@ function renderTraceDetail(trace) {
     ${claim ? `<div class="trace-field"><span>用户赛况核验</span><pre class="trace-json">${escapeHTML(prettyJSON(claim))}</pre></div>` : ''}
     ${relationshipDecision ? `<div class="trace-field"><span>关系决策</span><div>${escapeHTML(relationshipDecision.relationship?.stage || 'first_meeting')} / ${escapeHTML((relationshipDecision.actions || []).join(' + ') || 'silence')}</div></div>` : ''}
     ${relationshipMemories.length ? `<div class="trace-field"><span>本轮关系记忆</span><pre class="trace-json">${escapeHTML(prettyJSON(relationshipMemories))}</pre></div>` : ''}
+    ${memoryRecall ? `<div class="trace-field"><span>记忆召回</span><div class="mono">${escapeHTML(memoryRecall.strategy || (memoryRecall.enabled ? 'hybrid' : 'legacy_rule'))}${memoryRecall.suppressed ? ' · 已抑制(' + escapeHTML(memoryRecall.suppressReason || '') + ')' : ''} · 候选 ${Number(memoryRecall.considered || 0)} · 选中 ${(memoryRecall.selected || []).length}${memoryRecall.vectorDegraded ? ' · 向量降级' + (memoryRecall.degradedReason ? '[' + escapeHTML(memoryRecall.degradedReason) + ']' : '') : ''}${memoryRecall.lexicalDegraded ? ' · 词法降级' : ''}</div><pre class="trace-json">${escapeHTML(prettyJSON((memoryRecall.candidates || memoryRecall.selected || []).map((item) => ({ memoryId: item.memoryId, kind: item.kind, lexical: item.lexicalScore, vector: item.vectorScore, rrf: item.rrfScore, decay: item.decay, cue: item.cueBoost, final: item.finalScore, selected: item.selected, reason: item.reason, trim: item.trimReason }))))}</pre></div>` : ''}
     <div class="trace-field">
       <span>命中事件 ID</span>
       <div>
@@ -3986,6 +4026,7 @@ $('closeOperatorAuth').addEventListener('click', () => showOperatorAuth(false));
 if ($('refreshTraces')) $('refreshTraces').addEventListener('click', () => {
   loadMemoryPanel();
   loadTraces();
+  loadMemoryAudit();
 });
 $('homeTeam').addEventListener('input', syncSelected);
 $('awayTeam').addEventListener('input', syncSelected);

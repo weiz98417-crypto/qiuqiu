@@ -88,7 +88,10 @@ func (evalCase Case) Validate() error {
 		if step.Corrects != "" && !eventKeys[step.Corrects] {
 			return fmt.Errorf("event %q corrects unknown prior key %q", step.Key, step.Corrects)
 		}
-		if !step.ExpectError && strings.TrimSpace(step.Event.EventType) == "" {
+		if step.Revoke != "" && !eventKeys[step.Revoke] {
+			return fmt.Errorf("event %q revokes unknown prior key %q", step.Key, step.Revoke)
+		}
+		if !step.ExpectError && step.Revoke == "" && step.Corrects == "" && strings.TrimSpace(step.Event.EventType) == "" {
 			return fmt.Errorf("event %q eventType is required", step.Key)
 		}
 	}

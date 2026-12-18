@@ -10,6 +10,8 @@
 - **话痨调节** — 三档（quiet / normal / active）跨比赛持久化的对话频率控制，支持语音/文本控制命令
 - **流式语音与口型** — BreezeBlue 分句流式 TTS（24kHz PCM16LE）经 WebSocket 分段下发，服务端生成确定性 20ms 口型时间线驱动 Live2D；失败自动文字兜底
 - **渐进文本修订** — realizer 流式生成逐句校验，`qiuqiu_reply` 以 `streaming/revision/final/fallback` 修订更新字幕
+- **关系记忆与混合召回** — `taste_evidence/open_thread/shared_moment/match_episode/boundary/procedure` 关系记忆，可配置 OpenAI 兼容 embedding 与词法/向量 RRF 混合召回、阶段节点比赛摘要、可重建派生索引与确定性降级
+- **记忆用户控制** — 设置页「球球记住的事」支持查看、单条删除与清空全部；`/api/me/memories` 与 WebSocket `memory_control` 硬删除内容并写脱敏审计
 - **可观测与评测** — 结构化 JSON 日志与密钥脱敏、轻量 span 追踪（JSONL/OTLP JSON 导出）、`/health` 与 `/ready`、版本化 prompt bundle 与模型调用账本
 - **多平台客户端** — Flutter 客户端，支持 Android / iOS / Web
 
@@ -97,6 +99,9 @@ cp backend/.env.example .env
 #   - OTEL_EXPORTER_OTLP_ENDPOINT: 设置后按 OTLP HTTP JSON 导出 span（无需额外 collector 也可运行）
 #   - PENDING_OBSERVATION_COORDINATION: 直播延迟事实协调开关（默认 true）
 #   - FACT_LEDGER_PUBLIC_READS: 事实账本公共读路径开关（默认 true；设为 false 回退旧投影）
+#   - EMBEDDING_BASE_URL / EMBEDDING_API_KEY / EMBEDDING_MODEL / EMBEDDING_TIMEOUT_MS: OpenAI 兼容 /embeddings 配置（key 或 model 为空即禁用向量分支，默认超时 3000ms；仓库不含任何 key）
+#   - MEMORY_RECALL_ENABLED / MEMORY_RECALL_TOP_K / MEMORY_RECALL_MAX_PER_KIND / MEMORY_RECALL_MIN_SCORE / MEMORY_RECALL_RRF_K / MEMORY_RECALL_VECTOR_WEIGHT / MEMORY_RECALL_LEXICAL_WEIGHT / MEMORY_RECALL_HALF_LIFE_DAYS: 混合召回参数（默认 true / 3 / 1 / 0.15 / 60 / 0.5 / 0.5 / 30）
+#   - MATCH_EPISODE_TTL_DAYS: 阶段节点 match_episode 记忆有效期（默认 90 天）
 
 # 2. 构建并启动服务（镜像内会自行编译 Flutter Web）
 docker compose up -d --build
@@ -145,6 +150,25 @@ flutter run \
 | `active` | 热闹 — 在导播允许的事件类型内，普通比赛事件冷却缩短为基础冷却的一半（最低 8 秒） |
 
 用户可以在设置中选择档位，也可以直接说“少说点 / 安静点”“多说说 / 热闹点”或“安静模式 / 正常模式 / 活跃模式”调整；档位不会绕过导播的自动化暂停、事件白名单或用户边界。客户端通过 WebSocket `set_preferences` 同步，服务端通过 `preferences` 消息确认并回传生效档位。
+
+## 关系记忆与混合召回
+
+- **主存与派生索引**：关系记忆的唯一事实源保存在关系状态存储（`relationship_states.state` JSONB 关系状态与同事务写入的 `relationship_memories` 记录）；`relationship_memory_index`（迁移 `040_relationship_memory_recall.sql`，PostgreSQL + pgvector）仅是可由主存全量/按用户重建的派生索引，包含 `content_hash`、`search_text`、中文 bigram + 拉丁词 `search_tokens` 与可选 embedding。索引写入失败不会回滚关系状态或阻塞回复，召回自动退回主存词法/结构化规则；服务启动时会按用户修复索引，读取路径也会对缺失/过期条目懒修复。
+- **`match_episode` 阶段摘要**：在 `halftime`、`fulltime`、`match_end` 等阶段节点，由已确认公开的 Match Fact Ledger 事件与用户明确表达（如未完话题/偏好）确定性生成单场摘要（对阵、比分、关键事件、明确片段），同一 `matchID + phase` 幂等；不调用自由 realizer、不编造事实。已撤销/更正的事实会从已有摘要移除并重新生成摘要。
+- **Embedding 与降级**：`modelgateway` 的 `embedding` 角色通过 OpenAI 兼容 `POST {EMBEDDING_BASE_URL}/embeddings` 调用，支持批处理、超时、熔断、usage/延迟/脱敏错误记录；`EMBEDDING_API_KEY` 或 `EMBEDDING_MODEL` 为空时不发起任何网络请求。索引同步按内容哈希缓存（内容未变不重复调用），模型切换时按 `embedding_model` 重算；429/5xx/超时/非法响应时该记忆仍以 `embedding=NULL` 写入词法索引，并在 Trace 记录向量降级原因。日志、Trace 与报告不包含 embedding 输入原文或密钥。
+- **混合召回口径**：仅用户回合执行召回；硬过滤同一 `user_id`、`active`、未过期与类型约束，`boundary/procedure` 作为关系策略块不进入回忆候选，参与候选的类型为 `taste_evidence / open_thread / shared_moment / match_episode`。词法分数 = 查询 token 覆盖 + 加权 Jaccard（中文 bigram + 拉丁词），向量分数为同模型余弦相似度；两路分别排名后按 RRF `sum(weight / (k + rank))` 融合，叠加显式回忆 cue（如“还记得/上次/那场”）加权、时间衰减（`match_episode` 使用更慢衰减）和每类型配额，再按 `MEMORY_RECALL_MIN_SCORE` 阈值裁剪。事实模式非 `none`、带 `RequiredAnchors` 的锚定事实回合、确定性事实意图与沉默回合绝不注入自由语义记忆；相同输入产生确定性结果。
+- **Trace 证据**：`Trace.memoryRecall`（持久化到 `agent_traces.memory_recall` JSONB）只记录脱敏摘要：策略/抑制原因、候选与选中记忆 ID/类型、词法/向量/RRF/衰减/cue 分数、排名、向量/词法降级标记与配额/阈值/`top_k` 裁剪原因，不包含记忆正文、原始向量或密钥。导播台「球球日志」只读展示脱敏后的记忆召回与记忆控制审计摘要；旧 Trace 缺少该字段可正常读取。
+
+## 用户记忆控制与隐私
+
+- **设置页**：`设置 → 球球记住的事` 按“你的偏好 / 聊到一半的事 / 一起记住的瞬间 / 一起看过的比赛 / 相处约定”分组展示球球保存的关系记忆，支持单条删除（二次确认）、清空全部（显式二次确认）、加载/空态/失败重试；不提供正文编辑，界面不展示内部 ID、Trace、向量或提示词。
+- **REST API**（需用户会话 Bearer，与隐私接口共用鉴权、CORS 与隐私删除锁/墓碑语义）：
+  - `GET /api/me/memories` → `{ memories: [{ id, kind, kindLabel, summary, createdAt, lastUsedAt?, source }], total, updatedAt }`；`source` 为 `match`（看比赛时）或 `conversation`（聊天时）。
+  - `DELETE /api/me/memories/{id}` → `200 { deleted: true, id }`；不存在、重复删除或跨用户统一返回 `404`（不泄露他人记忆是否存在）。
+  - `DELETE /api/me/memories`（`?confirm=true` 或 JSON `{"confirm":true}`；缺少确认返回 `400`）→ `200 { deletedCount }`。
+- **WebSocket**：`{"type":"memory_control","action":"list|delete|clear","memoryId":"...","confirm":true}` 返回 `{"type":"memory_control_result","action":...,"ok":true,...}`；`clear` 同样要求 `confirm:true`，鉴权身份来自连接会话/identify，与 REST 共用同一应用服务与错误语义（`not_found` / `invalid_action` / `confirmation_required` / `privacy_deletion_in_progress` / `data_deleted`）。
+- **硬删除与脱敏审计**：单条删除会通过现有 CAS 版本重试从主存移除该记忆，并同步清理对应边界/修复规则、pending 引用、派生记忆状态（如偏好派生条目）与 `relationship_memory_index` 行；清空全部移除当前用户全部关系记忆（含 `match_episode` 与相处规则），但保留关系阶段、话痨/昵称等偏好与比赛事实。审计仅在交互账本写入 `memory_control` 事件（动作、记忆类型、条数、脱敏 ID 哈希与时间，不保留记忆正文/摘要）；导播台「球球日志」的“记忆控制审计”只读展示脱敏记录。删除后召回、隐私导出与后续对话不再使用被删内容。
+- **隐私导出/删除**：`GET /api/me/export` 包含剩余关系记忆（含 `match_episode`）、`relationship_memory_index` 元数据（不含 embedding 向量原文）与 `agent_traces.memory_recall` 摘要，导出时会过滤已删除记忆在历史决策/Trace 中的引用；`DELETE /api/me/data` 同步清理该用户的 `relationship_memory_index`、关系记忆、Trace、交互账本与审计关联。删除进行中或已完成时，记忆控制接口返回既有隐私错误语义（409/410）。
 
 ## 核心可信链改造方案
 

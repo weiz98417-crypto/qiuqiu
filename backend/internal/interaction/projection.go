@@ -151,6 +151,9 @@ func ProjectJourney(events []Event) Journey {
 				journey.DeliveryByState[state]++
 			}
 		}
+		if event.Kind == KindMemoryControl {
+			continue
+		}
 		for _, factID := range event.FactIDs {
 			facts[factID] = struct{}{}
 		}

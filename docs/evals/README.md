@@ -34,6 +34,7 @@ The offline runner uses deterministic graders for product-critical behavior:
 - **voice**: ASR/TTS/playback metadata when a scenario exercises voice.
 - **talkativeness**: quiet/normal/active preference assertions (`talkativeness`, `talkativenessChanged`, quiet silent / critical still speaking).
 - **streaming**: deterministic streaming-voice contract fixtures (`voiceStreaming.scenario`: `ordered` / `tts_fallback` / `interrupted`) asserting segment order, 20ms lipsync timelines, text fallback without audio frames, and cancel/interrupt behavior.
+- **memory**: relationship recall assertions on `trace.memoryRecall`/`decision.memories`: `recalledMemoryKinds`, `forbidMemoryKinds`, `memoryRecallDegraded` (no embedding configured => vector branch degraded while lexical recall still works), `memoryRecallSuppressed` (fact/anchored/silent turns), and `recalledMemoryMustMention` / `recalledMemoryMustNotMention` for `match_episode` summary content and revocations. Turns may override `matchId` to exercise cross-match recall. The optional `memoryControl` fixture runs list/delete/clear/confirm/cross-user/privacy-lock steps against the same relationship repository.
 
 LLM judges are deliberately not the authority for match facts. When ReplyRealizer is enabled, deterministic fact routes still bypass it; later subjective judges for warmth and concision must be calibrated against human annotations before they can affect release decisions.
 
@@ -67,6 +68,11 @@ node --test scripts/evals/redact.test.mjs scripts/evals/breeze-smoke.test.mjs
 - Deterministic offline fault fixtures cover realizer timeout/error/empty output and fallback to reliable copy without inventing facts. Provider client failures (LLM/ASR/TTS timeouts, 429/401, invalid output, duplicate delivery, Outbox retry, restart/reopen) are covered by Go unit/integration tests in `backend/internal/...`.
 - PostgreSQL integration tests are skipped when `DATABASE_URL` is unset; non-offline tiers write `artifacts/evals/postgres-status.json` with `status: blocked` instead of pretending they passed. CI provides a `pgvector/pgvector:pg16` service for PR and nightly runs. Coverage includes Outbox retry-once publication, duplicate delivery-key rejection, reconnect recovery-once for critical text, reopened relationship/trace reads, and in-flight deletion races.
 - Wave 1 regression cases include `regression.talkativeness-tiers`, `fault.realizer-invalid-output-fallback`, and `contract.streaming-voice-{ordered,tts-fallback,interrupt}`, all mapped in `evals/catalog.json` so the full gate reports honest coverage.
+- Wave 2 memory checkpoints (mapped in `evals/catalog.json`):
+  - `memory.hybrid-recall` → `regression.memory-hybrid-recall`（跨比赛偏好/未完话题词法召回、事实回合抑制与无 embedding 降级）、`regression.memory-match-episode`（完场阶段节点 `match_episode` 摘要与跨比赛召回）、`regression.memory-match-episode-revocation`（撤销进球后摘要移除被撤销事实）。
+  - `memory.user-control` → `regression.memory-user-control`（列表、跨用户拒绝、单条删除后不召回、清空需确认、清空无残留、隐私删除锁）。
+  - PostgreSQL 集成子集同时覆盖 `internal/memoryindex` 与 `internal/memorycontrol`（派生索引重建/降级与脱敏审计持久化），隐私集成测试覆盖导出/删除对 `relationship_memory_index`、`relationship_memories` 与 `memory_recall` 元数据的处理。
+  - Browser e2e 覆盖导播台脱敏 `memoryRecall` / 记忆控制审计只读展示，以及 Flutter Web 设置页「球球记住的事」的列表、单条删除确认/取消与清空全部走查（使用 fake `/api/me/memories` 响应，不暴露内部 ID/Trace/向量）。
 - Docker-level restart e2e (`scripts/evals/docker-restart-e2e.mjs`) remains a manual/nightly capability.
 
 ## Real-Provider Opt-In and Budget Guard

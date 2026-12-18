@@ -1,16 +1,26 @@
 import 'package:flutter/material.dart';
 
+import '../services/memory_service.dart';
 import '../services/preferences_service.dart';
 import '../theme/app_theme.dart';
+import 'memories_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final UserProfile initialProfile;
   final Future<void> Function(UserProfile) onSave;
+  final MemoryService? memoryService;
+  final String baseUrl;
+  final String? accessToken;
+  final Future<String?> Function()? accessTokenProvider;
 
   const SettingsScreen({
     super.key,
     required this.initialProfile,
     required this.onSave,
+    this.memoryService,
+    this.baseUrl = '',
+    this.accessToken,
+    this.accessTokenProvider,
   });
 
   @override
@@ -159,6 +169,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _draft = _draft.copyWith(favoriteTeam: value);
                     });
                   },
+                ),
+                const SizedBox(height: AppSpacing.lg),
+                const _SectionLabel(index: '07', label: '球球记住的事'),
+                const SizedBox(height: AppSpacing.sm),
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: ListTile(
+                    leading: const Icon(Icons.favorite_border),
+                    title: const Text('球球记住的事'),
+                    subtitle: const Text('看看球球记住了什么，也可以随时忘掉'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => MemoriesScreen(
+                            memoryService: widget.memoryService ?? MemoryService(),
+                            baseUrl: widget.baseUrl,
+                            accessToken: widget.accessToken,
+                            accessTokenProvider: widget.accessTokenProvider,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.xxl),
                 FilledButton(

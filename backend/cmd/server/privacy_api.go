@@ -8,10 +8,16 @@ import (
 
 	"qiuqiu/internal/auth"
 	"qiuqiu/internal/config"
+	"qiuqiu/internal/memorycontrol"
 	"qiuqiu/internal/privacy"
+	"qiuqiu/internal/relationship"
 )
 
-func handlePrivacyAPI(manager *auth.Manager, cfg *config.Config, service *privacy.Service) http.HandlerFunc {
+func handlePrivacyAPI(manager *auth.Manager, cfg *config.Config, service *privacy.Service, controls ...*memorycontrol.Service) http.HandlerFunc {
+	var control *memorycontrol.Service
+	if len(controls) > 0 {
+		control = controls[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !applyCORS(w, r, cfg) {
@@ -82,6 +88,57 @@ func handlePrivacyAPI(manager *auth.Manager, cfg *config.Config, service *privac
 				_ = service.ProcessDeletion(context.Background(), userID)
 			}(claims.Subject)
 			writeJSON(w, http.StatusAccepted, map[string]any{"jobId": status.JobID, "status": status.Status})
+		case r.Method == http.MethodGet && resource == "memories":
+			if control == nil {
+				http.Error(w, "memory control unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			result, err := control.List(r.Context(), claims.Subject)
+			if err != nil {
+				writeMemoryControlError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		case r.Method == http.MethodDelete && resource == "memories":
+			if control == nil {
+				http.Error(w, "memory control unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			confirmed := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("confirm")), "true")
+			if !confirmed {
+				var body struct {
+					Confirm bool `json:"confirm"`
+				}
+				if err := decodeSessionJSON(w, r, &body); err == nil && body.Confirm {
+					confirmed = true
+				}
+			}
+			if !confirmed {
+				writeMemoryControlError(w, memorycontrol.ErrConfirmationRequired)
+				return
+			}
+			result, err := control.Clear(r.Context(), claims.Subject, true)
+			if err != nil {
+				writeMemoryControlError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		case r.Method == http.MethodDelete && strings.HasPrefix(resource, "memories/"):
+			if control == nil {
+				http.Error(w, "memory control unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			memoryID := strings.TrimPrefix(resource, "memories/")
+			if memoryID == "" || strings.Contains(memoryID, "/") {
+				writeMemoryControlError(w, memorycontrol.ErrInvalidMemoryID)
+				return
+			}
+			result, err := control.Delete(r.Context(), claims.Subject, memoryID)
+			if err != nil {
+				writeMemoryControlError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
 		default:
 			http.NotFound(w, r)
 		}
@@ -105,4 +162,43 @@ func writePrivacyError(w http.ResponseWriter, err error) {
 		status = http.StatusGone
 	}
 	http.Error(w, err.Error(), status)
+}
+
+func writeMemoryControlError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	message := "memory control unavailable"
+	switch {
+	case errors.Is(err, memorycontrol.ErrInvalidMemoryID):
+		status, message = http.StatusBadRequest, "invalid memory id"
+	case errors.Is(err, memorycontrol.ErrInvalidAction):
+		status, message = http.StatusBadRequest, "invalid action"
+	case errors.Is(err, memorycontrol.ErrConfirmationRequired):
+		status, message = http.StatusBadRequest, "confirmation is required"
+	case errors.Is(err, relationship.ErrMemoryNotFound):
+		status, message = http.StatusNotFound, "memory not found"
+	case errors.Is(err, privacy.ErrDeletionInProgress):
+		status, message = http.StatusConflict, privacy.ErrDeletionInProgress.Error()
+	case errors.Is(err, privacy.ErrDataDeleted):
+		status, message = http.StatusGone, privacy.ErrDataDeleted.Error()
+	}
+	http.Error(w, message, status)
+}
+
+func memoryControlErrorCode(err error) string {
+	switch {
+	case errors.Is(err, memorycontrol.ErrInvalidMemoryID):
+		return "invalid_memory_id"
+	case errors.Is(err, memorycontrol.ErrInvalidAction):
+		return "invalid_action"
+	case errors.Is(err, memorycontrol.ErrConfirmationRequired):
+		return "confirmation_required"
+	case errors.Is(err, relationship.ErrMemoryNotFound):
+		return "not_found"
+	case errors.Is(err, privacy.ErrDeletionInProgress):
+		return "privacy_deletion_in_progress"
+	case errors.Is(err, privacy.ErrDataDeleted):
+		return "data_deleted"
+	default:
+		return "memory_control_unavailable"
+	}
 }

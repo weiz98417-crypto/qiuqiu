@@ -70,10 +70,10 @@ func (l *PostgresLedger) Append(ctx context.Context, event Event) (Event, error)
 		return Event{}, err
 	}
 	_, err = l.pool.Exec(ctx, `
-		INSERT INTO interaction_ledger (id, kind, signal_id, user_id, match_id, trace_id, decision_id, fact_ids, fact_revision, delivery_key, delivery_state, delivery_reason, media_type, playback_state, input_text, output_text, decision, presentation, trace_payload, stale, source, created_at, expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+		INSERT INTO interaction_ledger (id, kind, signal_id, user_id, match_id, trace_id, decision_id, fact_ids, fact_revision, delivery_key, delivery_state, delivery_reason, media_type, playback_state, input_text, output_text, decision, presentation, trace_payload, stale, source, created_at, expires_at, memory_action, memory_kind, memory_count)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
 		ON CONFLICT (id) DO NOTHING
-	`, event.ID, event.Kind, event.SignalID, event.UserID, event.MatchID, event.TraceID, event.DecisionID, factIDs, event.FactRevision, event.DeliveryKey, event.DeliveryState, event.DeliveryReason, event.MediaType, event.PlaybackState, event.InputText, event.OutputText, decision, presentation, event.TracePayload, event.Stale, event.Source, event.CreatedAt, event.ExpiresAt)
+	`, event.ID, event.Kind, event.SignalID, event.UserID, event.MatchID, event.TraceID, event.DecisionID, factIDs, event.FactRevision, event.DeliveryKey, event.DeliveryState, event.DeliveryReason, event.MediaType, event.PlaybackState, event.InputText, event.OutputText, decision, presentation, event.TracePayload, event.Stale, event.Source, event.CreatedAt, event.ExpiresAt, event.MemoryAction, event.MemoryKind, event.MemoryCount)
 	if err != nil {
 		return Event{}, err
 	}
@@ -100,8 +100,8 @@ func getInteractionEvent(ctx context.Context, querier interactionRowQuerier, id 
 	var kind string
 	var factIDs []byte
 	var decision, presentation, tracePayload []byte
-	err := querier.QueryRow(ctx, `SELECT id, kind, COALESCE(signal_id,''), user_id, match_id, COALESCE(trace_id,''), COALESCE(decision_id,''), fact_ids, COALESCE(fact_revision,''), COALESCE(delivery_key,''), COALESCE(delivery_state,''), COALESCE(delivery_reason,''), COALESCE(media_type,''), COALESCE(playback_state,''), COALESCE(input_text,''), COALESCE(output_text,''), decision, presentation, trace_payload, stale, COALESCE(source,''), created_at, expires_at FROM interaction_ledger WHERE id = $1`, id).
-		Scan(&event.ID, &kind, &event.SignalID, &event.UserID, &event.MatchID, &event.TraceID, &event.DecisionID, &factIDs, &event.FactRevision, &event.DeliveryKey, &event.DeliveryState, &event.DeliveryReason, &event.MediaType, &event.PlaybackState, &event.InputText, &event.OutputText, &decision, &presentation, &tracePayload, &event.Stale, &event.Source, &event.CreatedAt, &event.ExpiresAt)
+	err := querier.QueryRow(ctx, `SELECT id, kind, COALESCE(signal_id,''), user_id, match_id, COALESCE(trace_id,''), COALESCE(decision_id,''), fact_ids, COALESCE(fact_revision,''), COALESCE(delivery_key,''), COALESCE(delivery_state,''), COALESCE(delivery_reason,''), COALESCE(media_type,''), COALESCE(playback_state,''), COALESCE(input_text,''), COALESCE(output_text,''), decision, presentation, trace_payload, stale, COALESCE(source,''), created_at, expires_at, COALESCE(memory_action,''), COALESCE(memory_kind,''), memory_count FROM interaction_ledger WHERE id = $1`, id).
+		Scan(&event.ID, &kind, &event.SignalID, &event.UserID, &event.MatchID, &event.TraceID, &event.DecisionID, &factIDs, &event.FactRevision, &event.DeliveryKey, &event.DeliveryState, &event.DeliveryReason, &event.MediaType, &event.PlaybackState, &event.InputText, &event.OutputText, &decision, &presentation, &tracePayload, &event.Stale, &event.Source, &event.CreatedAt, &event.ExpiresAt, &event.MemoryAction, &event.MemoryKind, &event.MemoryCount)
 	if err != nil {
 		return Event{}, err
 	}

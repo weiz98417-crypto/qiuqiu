@@ -887,6 +887,30 @@ func handleMatchAPIWithRuntime(store matchstate.Repository, traceReader companio
 			writeJSON(w, http.StatusOK, map[string]interface{}{
 				"trace": trace,
 			})
+		case r.Method == http.MethodGet && resource == "memory-audit" && len(parts) == 2:
+			if !validAPIToken(r, cfg) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			entries := make([]memoryAuditEntry, 0)
+			if snapshotLedger, ok := interactionLedger.(interaction.MatchSnapshotLedger); ok {
+				events, err := snapshotLedger.ListMatchSnapshot(r.Context(), matchID)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				for _, event := range events {
+					if event.Kind != interaction.KindMemoryControl {
+						continue
+					}
+					entries = append(entries, memoryAuditEntry{
+						ID: event.ID, Action: event.MemoryAction, Kind: event.MemoryKind,
+						Count: event.MemoryCount, MemoryIDs: append([]string(nil), event.FactIDs...),
+						Source: event.Source, CreatedAt: event.CreatedAt,
+					})
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"events": entries})
 		case r.Method == http.MethodPost && resource == "events" && len(parts) == 2:
 			operator, authorized := operatorClaims(r, cfg)
 			if !authorized {

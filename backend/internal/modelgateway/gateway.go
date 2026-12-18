@@ -3,12 +3,14 @@ package modelgateway
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"qiuqiu/internal/llm"
 	"qiuqiu/internal/observability"
+	"qiuqiu/internal/resilience"
 )
 
 const (
@@ -42,6 +44,10 @@ type Gateway struct {
 	records  []CallRecord
 	max      int
 	observer func(CallRecord)
+
+	embedding        EmbeddingConfig
+	embeddingClient  *http.Client
+	embeddingBreaker *resilience.CircuitBreaker
 }
 
 func New(base *llm.Client, defaultModel, realizerModel string) *Gateway {

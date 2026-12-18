@@ -34,6 +34,30 @@ func (r *PostgresRepository) Close() {
 	}
 }
 
+// ListUserIDs returns every user with authoritative relationship state or
+// memories so startup/lazy index repair can rebuild per user.
+func (r *PostgresRepository) ListUserIDs(ctx context.Context) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT user_id FROM relationship_states WHERE deleted_at IS NULL
+		UNION
+		SELECT DISTINCT user_id FROM relationship_memories WHERE deleted_at IS NULL
+		ORDER BY user_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	userIDs := make([]string, 0)
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return nil, err
+		}
+		userIDs = append(userIDs, userID)
+	}
+	return userIDs, rows.Err()
+}
+
 func (r *PostgresRepository) ResetMatch(matchID string) error {
 	ctx := context.Background()
 	tx, err := r.pool.Begin(ctx)
@@ -209,6 +233,14 @@ func (r *PostgresRepository) CompareAndSwap(ctx context.Context, expected Expect
 		`, memory.ID, memory.UserID, memory.MatchID, memory.Kind, memory.Payload, memory.Confidence,
 			memory.SourceTraceID, memory.Status, memory.CreatedAt, memory.LastUsedAt, memory.ExpiresAt,
 			pendingDecisionIDs, update.Relationship.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	if len(update.DeletedMemoryIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM relationship_memories
+			WHERE user_id = $1 AND id = ANY($2)
+		`, update.Relationship.UserID, update.DeletedMemoryIDs); err != nil {
 			return err
 		}
 	}

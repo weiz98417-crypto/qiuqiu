@@ -65,6 +65,11 @@ func (r *MemoryRepository) CompareAndSwap(_ context.Context, expected ExpectedVe
 	for _, memory := range update.Memories {
 		r.memories[memory.ID] = cloneRelationshipMemory(memory)
 	}
+	for _, memoryID := range update.DeletedMemoryIDs {
+		if memory, ok := r.memories[memoryID]; ok && (memory.UserID == "" || memory.UserID == update.Relationship.UserID) {
+			delete(r.memories, memoryID)
+		}
+	}
 	r.decisions[key] = cloneDecision(update.Decision)
 	r.decisionMatch[key] = update.Match.MatchID
 	return nil
@@ -197,6 +202,12 @@ func cloneDecision(value Decision) Decision {
 	value.ReasonCodes = append([]string(nil), value.ReasonCodes...)
 	value.Memories = cloneRelationshipMemories(value.Memories)
 	value.UsedMemoryIDs = append([]string(nil), value.UsedMemoryIDs...)
+	if value.MemoryRecall != nil {
+		recall := *value.MemoryRecall
+		recall.Candidates = append([]MemoryRecallCandidate(nil), value.MemoryRecall.Candidates...)
+		recall.Selected = append([]MemoryRecallCandidate(nil), value.MemoryRecall.Selected...)
+		value.MemoryRecall = &recall
+	}
 	if value.Speech != nil {
 		speech := *value.Speech
 		speech.Actions = append([]CommunicationAct(nil), value.Speech.Actions...)

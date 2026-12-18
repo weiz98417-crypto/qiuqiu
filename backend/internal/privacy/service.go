@@ -34,9 +34,10 @@ type Export struct {
 	AnonymousIdentities  []map[string]any `json:"anonymousIdentities,omitempty"`
 	ConversationTurns    []map[string]any `json:"conversationTurns,omitempty"`
 	AgentTraces          []map[string]any `json:"agentTraces,omitempty"`
-	RelationshipStates   []map[string]any `json:"relationshipStates,omitempty"`
-	RelationshipMemories []map[string]any `json:"relationshipMemories,omitempty"`
-	MatchStates          []map[string]any `json:"matchStates,omitempty"`
+	RelationshipStates       []map[string]any `json:"relationshipStates,omitempty"`
+	RelationshipMemories     []map[string]any `json:"relationshipMemories,omitempty"`
+	RelationshipMemoryIndex  []map[string]any `json:"relationshipMemoryIndex,omitempty"`
+	MatchStates              []map[string]any `json:"matchStates,omitempty"`
 	InteractionDecisions []map[string]any `json:"interactionDecisions,omitempty"`
 	PendingObservations  []map[string]any `json:"pendingObservations,omitempty"`
 	InteractionLedger    []map[string]any `json:"interactionLedger,omitempty"`

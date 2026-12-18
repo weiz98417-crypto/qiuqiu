@@ -13,11 +13,63 @@ type CompanionDirector interface {
 }
 
 type Director struct {
-	repository StateRepository
+	repository   StateRepository
+	recallConfig RecallConfig
+	recallIndex  MemoryRecallIndex
+	indexSync    MemoryIndexSync
+	episodeTTL   time.Duration
+	now          func() time.Time
 }
 
 func NewDirector(repository StateRepository) *Director {
-	return &Director{repository: repository}
+	return &Director{
+		repository:   repository,
+		recallConfig: DefaultRecallConfig(),
+		episodeTTL:   90 * 24 * time.Hour,
+		now:          time.Now,
+	}
+}
+
+func (d *Director) WithNow(now func() time.Time) *Director {
+	if d != nil && now != nil {
+		d.now = now
+	}
+	return d
+}
+
+func (d *Director) nowTime() time.Time {
+	if d != nil && d.now != nil {
+		return d.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (d *Director) WithRecallConfig(cfg RecallConfig) *Director {
+	if d != nil {
+		d.recallConfig = normalizeRecallConfig(cfg)
+	}
+	return d
+}
+
+func (d *Director) WithMemoryRecallIndex(index MemoryRecallIndex) *Director {
+	if d != nil {
+		d.recallIndex = index
+	}
+	return d
+}
+
+func (d *Director) WithMemoryIndexSync(sync MemoryIndexSync) *Director {
+	if d != nil {
+		d.indexSync = sync
+	}
+	return d
+}
+
+func (d *Director) WithMatchEpisodeTTL(ttl time.Duration) *Director {
+	if d != nil && ttl > 0 {
+		d.episodeTTL = ttl
+	}
+	return d
 }
 
 // SetTalkativeness is the director entry point for persisting the user's
@@ -85,9 +137,9 @@ func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 			updatedAt = time.Now().UTC()
 		}
 		actions, reasons := applyPolicy(&state, signal, updatedAt)
-		reasons = append(reasons, applyRelationshipMemory(&state, signal, updatedAt)...)
+		reasons = append(reasons, applyRelationshipMemory(&state, signal, updatedAt, d.episodeTTL)...)
 		decisionID := "decision:" + signal.UserID + ":" + signal.MatchID + ":" + signal.ID
-		selectedMemories := selectRelationshipMemories(&state, signal, updatedAt, decisionID, 2)
+		selectedMemories, recallTrace := d.recallMemories(ctx, &state, signal, actions, updatedAt, decisionID, 0)
 		if signal.FactRevision != "" {
 			state.Match.LastFactRevision = signal.FactRevision
 		}
@@ -118,6 +170,7 @@ func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 			Presentation:  presentationFor(state.Match.Affect, signal, actions),
 			Speech:        speechFor(signal, actions, state.Relationship, state.Match),
 			Memories:      selectedMemories,
+			MemoryRecall:  recallTrace,
 			PlaybackState: state.Match.PlaybackState,
 			ReasonCodes:   append([]string{"relationship_decision"}, reasons...),
 			CreatedAt:     updatedAt,
@@ -127,6 +180,9 @@ func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 			Match:        state.Match.Version - 1,
 		}, StateUpdate{Relationship: state.Relationship, Match: state.Match, Memories: state.Memories, Decision: decision})
 		if err == nil {
+			if d.indexSync != nil {
+				d.indexSync.SyncUser(ctx, signal.UserID, MemoryIndexDocs(state.Memories, updatedAt))
+			}
 			return decision, nil
 		}
 		if !errors.Is(err, ErrConcurrentUpdate) {

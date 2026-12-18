@@ -1,0 +1,75 @@
+{
+  "version": "2026-12",
+  "id": "regression.memory-hybrid-recall",
+  "suite": "regression",
+  "domain": "memory",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": [
+    "memory",
+    "recall",
+    "hybrid",
+    "degradation"
+  ],
+  "summary": "跨比赛偏好与未完话题混合词法召回、显式 cue 与事实回合抑制，并在无 embedding 时记录向量降级。",
+  "config": {
+    "homeTeam": "西班牙",
+    "awayTeam": "德国"
+  },
+  "turns": [
+    {
+      "id": "seed-taste",
+      "userId": "memory-fan",
+      "matchId": "eval-memory-hybrid-m1",
+      "text": "我更吃高位压迫这一套",
+      "expect": {}
+    },
+    {
+      "id": "recall-taste",
+      "userId": "memory-fan",
+      "matchId": "eval-memory-hybrid-m2",
+      "text": "这场的高位压迫你怎么看？",
+      "expect": {
+        "recalledMemoryKinds": [
+          "taste_evidence"
+        ],
+        "memoryRecallDegraded": true
+      }
+    },
+    {
+      "id": "seed-thread",
+      "userId": "memory-fan",
+      "matchId": "eval-memory-hybrid-m1",
+      "text": "定位球防守，下场接着聊",
+      "expect": {}
+    },
+    {
+      "id": "recall-thread",
+      "userId": "memory-fan",
+      "matchId": "eval-memory-hybrid-m2",
+      "text": "接着上次说定位球防守",
+      "expect": {
+        "recalledMemoryKinds": [
+          "open_thread"
+        ]
+      }
+    },
+    {
+      "id": "fact-turn-suppressed",
+      "userId": "memory-fan",
+      "matchId": "eval-memory-hybrid-m2",
+      "text": "刚才谁进球了 高位压迫",
+      "expect": {
+        "forbidMemoryKinds": [
+          "taste_evidence",
+          "open_thread"
+        ],
+        "memoryRecallSuppressed": true
+      }
+    }
+  ],
+  "final": {
+    "minimumTraces": 5
+  }
+}

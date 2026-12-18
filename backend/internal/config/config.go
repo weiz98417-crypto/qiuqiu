@@ -41,6 +41,19 @@ type Config struct {
 	PrivacyRetentionDays           int
 	PendingObservationCoordination bool
 	FactLedgerPublicReads          bool
+	EmbeddingBaseURL               string
+	EmbeddingAPIKey                string
+	EmbeddingModel                 string
+	EmbeddingTimeoutMS             int
+	MemoryRecallEnabled            bool
+	MemoryRecallTopK               int
+	MemoryRecallMaxPerKind         int
+	MemoryRecallMinScore           float64
+	MemoryRecallRRFK               int
+	MemoryRecallVectorWeight       float64
+	MemoryRecallLexicalWeight      float64
+	MemoryRecallHalfLifeDays       int
+	MatchEpisodeTTLDays            int
 }
 
 func Load() *Config {
@@ -86,7 +99,35 @@ func Load() *Config {
 		PrivacyRetentionDays:           getEnvInt("PRIVACY_RETENTION_DAYS", 30),
 		PendingObservationCoordination: getEnvBool("PENDING_OBSERVATION_COORDINATION", true),
 		FactLedgerPublicReads:          getEnvBool("FACT_LEDGER_PUBLIC_READS", true),
+		EmbeddingBaseURL:               strings.TrimSpace(os.Getenv("EMBEDDING_BASE_URL")),
+		EmbeddingAPIKey:                strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY")),
+		EmbeddingModel:                 strings.TrimSpace(os.Getenv("EMBEDDING_MODEL")),
+		EmbeddingTimeoutMS:             getEnvInt("EMBEDDING_TIMEOUT_MS", 3000),
+		MemoryRecallEnabled:            getEnvBool("MEMORY_RECALL_ENABLED", true),
+		MemoryRecallTopK:               getEnvInt("MEMORY_RECALL_TOP_K", 3),
+		MemoryRecallMaxPerKind:         getEnvInt("MEMORY_RECALL_MAX_PER_KIND", 1),
+		MemoryRecallMinScore:           getEnvFloat("MEMORY_RECALL_MIN_SCORE", 0.15),
+		MemoryRecallRRFK:               getEnvInt("MEMORY_RECALL_RRF_K", 60),
+		MemoryRecallVectorWeight:       getEnvFloat("MEMORY_RECALL_VECTOR_WEIGHT", 0.5),
+		MemoryRecallLexicalWeight:      getEnvFloat("MEMORY_RECALL_LEXICAL_WEIGHT", 0.5),
+		MemoryRecallHalfLifeDays:       getEnvInt("MEMORY_RECALL_HALF_LIFE_DAYS", 30),
+		MatchEpisodeTTLDays:            getEnvInt("MATCH_EPISODE_TTL_DAYS", 90),
 	}
+}
+
+// EmbeddingConfigured reports whether the OpenAI-compatible embedding role has
+// enough configuration to make outbound requests. Empty key or model disables
+// embeddings without breaking lexical recall.
+func (c *Config) EmbeddingConfigured() bool {
+	return c != nil && strings.TrimSpace(c.EmbeddingBaseURL) != "" && strings.TrimSpace(c.EmbeddingAPIKey) != "" && strings.TrimSpace(c.EmbeddingModel) != ""
+}
+
+func (c *Config) EmbeddingTimeout() time.Duration {
+	ms := 3000
+	if c != nil && c.EmbeddingTimeoutMS > 0 {
+		ms = c.EmbeddingTimeoutMS
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 func (c *Config) RedisEnabled() bool {
@@ -125,6 +166,36 @@ func (c *Config) Validate() error {
 	}
 	if c.PrivacyRetentionDays < 0 {
 		return fmt.Errorf("PRIVACY_RETENTION_DAYS must be greater than zero")
+	}
+	if c.EmbeddingTimeoutMS == 0 {
+		c.EmbeddingTimeoutMS = 3000
+	}
+	if c.EmbeddingTimeoutMS < 0 {
+		return fmt.Errorf("EMBEDDING_TIMEOUT_MS must be greater than zero")
+	}
+	if c.MemoryRecallTopK <= 0 {
+		c.MemoryRecallTopK = 3
+	}
+	if c.MemoryRecallMaxPerKind <= 0 {
+		c.MemoryRecallMaxPerKind = 1
+	}
+	if c.MemoryRecallRRFK <= 0 {
+		c.MemoryRecallRRFK = 60
+	}
+	if c.MatchEpisodeTTLDays <= 0 {
+		c.MatchEpisodeTTLDays = 90
+	}
+	if c.MemoryRecallHalfLifeDays <= 0 {
+		c.MemoryRecallHalfLifeDays = 30
+	}
+	if c.MemoryRecallMinScore <= 0 {
+		c.MemoryRecallMinScore = 0.15
+	}
+	if c.MemoryRecallVectorWeight <= 0 {
+		c.MemoryRecallVectorWeight = 0.5
+	}
+	if c.MemoryRecallLexicalWeight <= 0 {
+		c.MemoryRecallLexicalWeight = 0.5
 	}
 	if strings.EqualFold(c.Environment, "production") {
 		if strings.TrimSpace(c.AppToken) == "" {
@@ -253,6 +324,16 @@ func getEnvInt(key string, fallback int) int {
 func getEnvBool(key string, fallback bool) bool {
 	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 		parsed, err := strconv.ParseBool(value)
+		if err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func getEnvFloat(key string, fallback float64) float64 {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		parsed, err := strconv.ParseFloat(value, 64)
 		if err == nil {
 			return parsed
 		}

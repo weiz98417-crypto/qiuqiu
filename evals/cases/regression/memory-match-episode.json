@@ -1,0 +1,90 @@
+{
+  "version": "2026-12",
+  "id": "regression.memory-match-episode",
+  "suite": "regression",
+  "domain": "memory",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": [
+    "memory",
+    "match_episode",
+    "phase",
+    "revocation"
+  ],
+  "summary": "阶段节点生成 match_episode 摘要并可跨比赛召回；被 VAR 取消的进球从摘要移除。",
+  "config": {
+    "homeTeam": "西班牙",
+    "awayTeam": "德国"
+  },
+  "events": [
+    {
+      "key": "goal-1",
+      "event": {
+        "eventType": "goal",
+        "period": "first_half",
+        "clock": "20:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "playerName": "佩德里",
+        "score": {
+          "home": 1,
+          "away": 0
+        },
+        "intensity": 5,
+        "description": "佩德里禁区内破门。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 1,
+        "confirmed": true
+      }
+    },
+    {
+      "key": "fulltime",
+      "event": {
+        "eventType": "fulltime",
+        "period": "fulltime",
+        "clock": "90:00",
+        "score": {
+          "home": 1,
+          "away": 0
+        },
+        "intensity": 3,
+        "description": "全场结束。",
+        "proactiveText": "全场结束了。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 2,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "episode-fan",
+        "mustMention": [
+          "全场结束"
+        ],
+        "reason": "relationship_match_reaction"
+      }
+    }
+  ],
+  "turns": [
+    {
+      "id": "recall-episode",
+      "userId": "episode-fan",
+      "matchId": "eval-memory-match-episode-other",
+      "text": "还记得上次那场西班牙的比赛吗",
+      "expect": {
+        "recalledMemoryKinds": [
+          "match_episode"
+        ],
+        "recalledMemoryMustMention": [
+          "和你看的西班牙 1-0 德国",
+          "佩德里"
+        ],
+        "memoryRecallDegraded": true
+      }
+    }
+  ],
+  "final": {
+    "minimumTraces": 2
+  }
+}

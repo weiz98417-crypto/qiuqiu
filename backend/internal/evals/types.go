@@ -26,9 +26,29 @@ type Case struct {
 	Realizer       *RealizerFixture       `json:"realizer,omitempty"`
 	Preferences    *PreferencesFixture    `json:"preferences,omitempty"`
 	VoiceStreaming *VoiceStreamingFixture `json:"voiceStreaming,omitempty"`
+	MemoryControl  *MemoryControlFixture  `json:"memoryControl,omitempty"`
 	Events         []EventStep            `json:"events,omitempty"`
 	Turns          []TurnStep             `json:"turns,omitempty"`
 	Final          FinalExpectation       `json:"final,omitempty"`
+}
+
+type MemoryControlFixture struct {
+	UserID      string              `json:"userId"`
+	OtherUserID string              `json:"otherUserId,omitempty"`
+	Steps       []MemoryControlStep `json:"steps"`
+}
+
+type MemoryControlStep struct {
+	Action             string   `json:"action"`
+	Kind               string   `json:"kind,omitempty"`
+	MatchID            string   `json:"matchId,omitempty"`
+	Text               string   `json:"text,omitempty"`
+	ExpectTotal        *int     `json:"expectTotal,omitempty"`
+	ExpectDeletedCount *int     `json:"expectDeletedCount,omitempty"`
+	ExpectMemoryCount  *int     `json:"expectMemoryCount,omitempty"`
+	ExpectKinds        []string `json:"expectKinds,omitempty"`
+	ForbidKinds        []string `json:"forbidKinds,omitempty"`
+	ExpectError        string   `json:"expectError,omitempty"`
 }
 
 type PreferencesFixture struct {
@@ -56,6 +76,7 @@ type RealizerFixture struct {
 type EventStep struct {
 	Key         string                `json:"key"`
 	Corrects    string                `json:"corrects,omitempty"`
+	Revoke      string                `json:"revoke,omitempty"`
 	ExpectError bool                  `json:"expectError,omitempty"`
 	Event       matchstate.MatchEvent `json:"event"`
 	Proactive   *ProactiveExpectation `json:"proactive,omitempty"`
@@ -75,11 +96,12 @@ type ProactiveExpectation struct {
 }
 
 type TurnStep struct {
-	ID     string                        `json:"id"`
-	UserID string                        `json:"userId"`
-	Text   string                        `json:"text"`
-	Voice  *companion.VoiceTraceMetadata `json:"voice,omitempty"`
-	Expect TurnExpectation               `json:"expect"`
+	ID      string                        `json:"id"`
+	UserID  string                        `json:"userId"`
+	MatchID string                        `json:"matchId,omitempty"`
+	Text    string                        `json:"text"`
+	Voice   *companion.VoiceTraceMetadata `json:"voice,omitempty"`
+	Expect  TurnExpectation               `json:"expect"`
 }
 
 type TurnExpectation struct {
@@ -96,8 +118,14 @@ type TurnExpectation struct {
 	Voice                *companion.VoiceTraceMetadata `json:"voice,omitempty"`
 	ClaimKind            string                        `json:"claimKind,omitempty"`
 	ClaimStatus          companion.ClaimStatus         `json:"claimStatus,omitempty"`
-	ClaimCertainty       string                        `json:"claimCertainty,omitempty"`
-	ForbidClaim          bool                          `json:"forbidClaim,omitempty"`
+	ClaimCertainty               string   `json:"claimCertainty,omitempty"`
+	ForbidClaim                  bool     `json:"forbidClaim,omitempty"`
+	RecalledMemoryKinds          []string `json:"recalledMemoryKinds,omitempty"`
+	ForbidMemoryKinds            []string `json:"forbidMemoryKinds,omitempty"`
+	MemoryRecallDegraded         *bool    `json:"memoryRecallDegraded,omitempty"`
+	MemoryRecallSuppressed       *bool    `json:"memoryRecallSuppressed,omitempty"`
+	RecalledMemoryMustMention    []string `json:"recalledMemoryMustMention,omitempty"`
+	RecalledMemoryMustNotMention []string `json:"recalledMemoryMustNotMention,omitempty"`
 }
 
 type FinalExpectation struct {

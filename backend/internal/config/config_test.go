@@ -161,3 +161,51 @@ func TestLoadReadsModelGatewayAndContextBudgetSettings(t *testing.T) {
 		t.Fatalf("gateway/context defaults = %+v", defaults)
 	}
 }
+
+func TestMemoryRecallAndEmbeddingConfigDefaultsAndOverrides(t *testing.T) {
+	for _, key := range []string{
+		"EMBEDDING_BASE_URL", "EMBEDDING_API_KEY", "EMBEDDING_MODEL", "EMBEDDING_TIMEOUT_MS",
+		"MEMORY_RECALL_ENABLED", "MEMORY_RECALL_TOP_K", "MEMORY_RECALL_MAX_PER_KIND",
+		"MEMORY_RECALL_MIN_SCORE", "MEMORY_RECALL_RRF_K", "MEMORY_RECALL_VECTOR_WEIGHT",
+		"MEMORY_RECALL_LEXICAL_WEIGHT", "MEMORY_RECALL_HALF_LIFE_DAYS", "MATCH_EPISODE_TTL_DAYS",
+	} {
+		t.Setenv(key, "")
+	}
+	defaults := Load()
+	if defaults.EmbeddingConfigured() {
+		t.Fatal("embedding must be disabled when key/model/base are empty")
+	}
+	if !defaults.MemoryRecallEnabled || defaults.MemoryRecallTopK != 3 || defaults.MemoryRecallMaxPerKind != 1 ||
+		defaults.MemoryRecallMinScore != 0.15 || defaults.MemoryRecallRRFK != 60 ||
+		defaults.MemoryRecallVectorWeight != 0.5 || defaults.MemoryRecallLexicalWeight != 0.5 ||
+		defaults.MemoryRecallHalfLifeDays != 30 || defaults.MatchEpisodeTTLDays != 90 || defaults.EmbeddingTimeoutMS != 3000 {
+		t.Fatalf("memory recall defaults = %+v", defaults)
+	}
+	if err := defaults.Validate(); err != nil {
+		t.Fatalf("default config validate: %v", err)
+	}
+
+	t.Setenv("EMBEDDING_BASE_URL", "https://embed.example/v1")
+	t.Setenv("EMBEDDING_API_KEY", "test-key")
+	t.Setenv("EMBEDDING_MODEL", "embed-test")
+	t.Setenv("EMBEDDING_TIMEOUT_MS", "1500")
+	t.Setenv("MEMORY_RECALL_ENABLED", "false")
+	t.Setenv("MEMORY_RECALL_TOP_K", "4")
+	t.Setenv("MEMORY_RECALL_MAX_PER_KIND", "2")
+	t.Setenv("MEMORY_RECALL_MIN_SCORE", "0.2")
+	t.Setenv("MEMORY_RECALL_RRF_K", "20")
+	t.Setenv("MEMORY_RECALL_VECTOR_WEIGHT", "0.7")
+	t.Setenv("MEMORY_RECALL_LEXICAL_WEIGHT", "0.3")
+	t.Setenv("MEMORY_RECALL_HALF_LIFE_DAYS", "14")
+	t.Setenv("MATCH_EPISODE_TTL_DAYS", "45")
+	configured := Load()
+	if !configured.EmbeddingConfigured() || configured.EmbeddingTimeout() != 1500*time.Millisecond {
+		t.Fatalf("configured embedding = %+v", configured)
+	}
+	if configured.MemoryRecallEnabled || configured.MemoryRecallTopK != 4 || configured.MemoryRecallMaxPerKind != 2 ||
+		configured.MemoryRecallMinScore != 0.2 || configured.MemoryRecallRRFK != 20 ||
+		configured.MemoryRecallVectorWeight != 0.7 || configured.MemoryRecallLexicalWeight != 0.3 ||
+		configured.MemoryRecallHalfLifeDays != 14 || configured.MatchEpisodeTTLDays != 45 {
+		t.Fatalf("configured recall = %+v", configured)
+	}
+}

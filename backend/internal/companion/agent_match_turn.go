@@ -45,6 +45,7 @@ func (a *Agent) handleMatchEvent(ctx context.Context, req MatchEventRequest) (Pr
 		ctx,
 		req.UserID,
 		req.Event,
+		req.Snapshot,
 		req.OutputAllowed,
 		req.Critical,
 		req.Manual,
@@ -102,7 +103,7 @@ func (a *Agent) handleMatchEvent(ctx context.Context, req MatchEventRequest) (Pr
 	}, nil
 }
 
-func (a *Agent) observeMatchEvent(ctx context.Context, userID string, ev matchstate.MatchEvent, outputAllowed, critical, manual, userSpeaking bool, normalCooldownSeconds int, now time.Time) (relationship.Decision, error) {
+func (a *Agent) observeMatchEvent(ctx context.Context, userID string, ev matchstate.MatchEvent, snapshot matchstate.Snapshot, outputAllowed, critical, manual, userSpeaking bool, normalCooldownSeconds int, now time.Time) (relationship.Decision, error) {
 	if a == nil || a.director == nil {
 		return relationship.Decision{}, nil
 	}
@@ -120,8 +121,11 @@ func (a *Agent) observeMatchEvent(ctx context.Context, userID string, ev matchst
 		OccurredAt:   now,
 		ReceivedAt:   time.Now().UTC(),
 		FactRevision: deliveryKey,
+		Episode:      buildMatchEpisodeInput(ev, snapshot),
 		Match: &relationship.MatchSignal{
 			EventID:               ev.ID,
+			FactID:                ev.FactID,
+			FactStatus:            string(ev.FactStatus),
 			EventType:             ev.EventType,
 			Intensity:             ev.Intensity,
 			Confirmed:             ev.Confirmed,
@@ -142,6 +146,135 @@ func (a *Agent) observeMatchEvent(ctx context.Context, userID string, ev matchst
 			SourceEventIDs: []string{ev.ID},
 		},
 	})
+}
+
+// ObserveEpisodeFactChange feeds a retracted/corrected fact to the director so
+// existing match_episode memories remove the affected event deterministically.
+func (a *Agent) ObserveEpisodeFactChange(ctx context.Context, userID string, ev matchstate.MatchEvent, now time.Time) error {
+	if a == nil || a.director == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	revision := fmt.Sprintf("%d:%s", ev.FactRevision, ev.FactStatus)
+	signalID := "episode-fact:" + userID + ":" + ev.ID + ":" + revision
+	_, err := a.director.Apply(ctx, relationship.Signal{
+		ID:           signalID,
+		Kind:         relationship.SignalMatchEvent,
+		UserID:       userID,
+		MatchID:      ev.MatchID,
+		OccurredAt:   now,
+		ReceivedAt:   time.Now().UTC(),
+		FactRevision: revision,
+		Match: &relationship.MatchSignal{
+			EventID:     ev.ID,
+			FactID:      ev.FactID,
+			FactStatus:  string(ev.FactStatus),
+			EventType:   ev.EventType,
+			Description: ev.Description,
+			TeamName:    ev.TeamName,
+			PlayerName:  ev.PlayerName,
+			RevisionOf:  ev.RevisionOf,
+			EpisodeOnly: true,
+		},
+		Grounding: relationship.GroundedContent{
+			Intent:         string(IntentRecentEvent),
+			FactMode:       relationship.FactModeDeterministic,
+			SourceEventIDs: []string{ev.ID},
+		},
+	})
+	return err
+}
+
+func episodePhaseForEventType(eventType string) string {
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "halftime", "half_time":
+		return "halftime"
+	case "fulltime", "full_time", "finished", "match_end":
+		return "fulltime"
+	default:
+		return ""
+	}
+}
+
+func episodeEventPublicConfirmed(ev matchstate.MatchEvent) bool {
+	if ev.Status != "" && ev.Status != "active" {
+		return false
+	}
+	if ev.Visibility != "" && ev.Visibility != "public" {
+		return false
+	}
+	if ev.FactStatus == matchstate.FactStatusRevoked || ev.FactStatus == matchstate.FactStatusConflict || ev.FactStatus == matchstate.FactStatusProvisional {
+		return false
+	}
+	return ev.Confirmed || ev.FactStatus == matchstate.FactStatusConfirmed || ev.FactStatus == matchstate.FactStatusReconciled
+}
+
+func isEpisodePhaseEventType(eventType string) bool {
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "halftime", "half_time", "fulltime", "full_time", "finished", "match_end", "operator_note":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildMatchEpisodeInput(ev matchstate.MatchEvent, snapshot matchstate.Snapshot) *relationship.MatchEpisodeInput {
+	phase := episodePhaseForEventType(ev.EventType)
+	if phase == "" || !episodeEventPublicConfirmed(ev) {
+		return nil
+	}
+	home := strings.TrimSpace(snapshot.HomeTeam)
+	away := strings.TrimSpace(snapshot.AwayTeam)
+	if home == "" && away == "" {
+		return nil
+	}
+	score := fmt.Sprintf("%d-%d", snapshot.Score.Home, snapshot.Score.Away)
+	events := make([]relationship.MatchEpisodeEvent, 0, 6)
+	seen := make(map[string]bool)
+	// Snapshot key events are newest-first; reverse to chronological order.
+	source := snapshot.KeyEvents
+	if len(source) == 0 {
+		source = snapshot.RecentEvents
+	}
+	for index := len(source) - 1; index >= 0; index-- {
+		item := source[index]
+		if item.ID == ev.ID || !episodeEventPublicConfirmed(item) || isEpisodePhaseEventType(item.EventType) {
+			continue
+		}
+		key := item.ID
+		if key == "" {
+			key = item.FactID + "|" + item.EventType + "|" + item.Description
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		events = append(events, relationship.MatchEpisodeEvent{
+			FactID:       item.FactID,
+			EventID:      item.ID,
+			FactRevision: item.FactRevision,
+			EventType:    item.EventType,
+			Description:  item.Description,
+			PlayerName:   item.PlayerName,
+			TeamName:     item.TeamName,
+			Clock:        item.Clock,
+		})
+		if len(events) == 6 {
+			break
+		}
+	}
+	return &relationship.MatchEpisodeInput{
+		MatchID:      ev.MatchID,
+		Phase:        phase,
+		HomeTeam:     home,
+		AwayTeam:     away,
+		Score:        score,
+		Competition:  snapshot.Competition,
+		KeyEvents:    events,
+		FactRevision: matchstate.DeliveryKey(ev),
+	}
 }
 
 func (a *Agent) HandleFirstMeeting(ctx context.Context, req FirstMeetingRequest) (ProactiveResponse, error) {
@@ -330,6 +463,7 @@ func (a *Agent) applyDecision(ctx context.Context, req AgentBoundaryRequest, int
 		return nil
 	}
 	trace.RelationshipDecision = &decision
+	trace.MemoryRecall = decision.MemoryRecall
 	trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "relationship.apply", Args: map[string]string{"status": "ok", "decisionId": decision.ID}})
 	return &decision
 }

@@ -115,7 +115,7 @@ func (s *PostgresStore) Export(ctx context.Context, userID string) (Export, erro
 	if export.AgentTraces, err = queryMaps(ctx, s.pool, `
 		SELECT id, match_id, user_id, input, intent, tool_calls, retrieved_event_ids,
 			output, reason, latency_ms, error, voice, fact_claim, relationship_decision,
-			pending_observation, observation_resolution, created_at
+			pending_observation, observation_resolution, memory_recall, created_at
 		FROM agent_traces
 		WHERE user_id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY created_at ASC
@@ -134,6 +134,16 @@ func (s *PostgresStore) Export(ctx context.Context, userID string) (Export, erro
 		FROM relationship_memories
 		WHERE user_id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY created_at ASC
+	`, userID); err != nil {
+		return Export{}, err
+	}
+	if export.RelationshipMemoryIndex, err = queryMaps(ctx, s.pool, `
+		SELECT memory_id, user_id, match_id, kind, content_hash, search_text, search_tokens,
+			embedding_model, embedding_dimensions, (embedding IS NOT NULL) AS has_embedding,
+			indexed_at, created_at, updated_at
+		FROM relationship_memory_index
+		WHERE user_id = $1
+		ORDER BY memory_id ASC
 	`, userID); err != nil {
 		return Export{}, err
 	}
@@ -177,7 +187,118 @@ func (s *PostgresStore) Export(ctx context.Context, userID string) (Export, erro
 	`, userID); err != nil {
 		return Export{}, err
 	}
+	sanitizeExportMemoryReferences(&export)
 	return export, nil
+}
+
+// sanitizeExportMemoryReferences removes references to memories that no longer
+// exist in the user's active memory list (for example after a hard delete) from
+// historical decisions and traces included in the privacy export.
+func sanitizeExportMemoryReferences(export *Export) {
+	active := make(map[string]bool, len(export.RelationshipMemories))
+	for _, row := range export.RelationshipMemories {
+		if id, ok := row["id"].(string); ok && id != "" {
+			active[id] = true
+		}
+	}
+	for _, row := range export.AgentTraces {
+		if value, ok := row["relationship_decision"]; ok {
+			row["relationship_decision"] = sanitizeDecisionValue(value, active)
+		}
+		if value, ok := row["memory_recall"]; ok {
+			row["memory_recall"] = sanitizeRecallValue(value, active)
+		}
+	}
+	for _, row := range export.InteractionDecisions {
+		if value, ok := row["decision"]; ok {
+			row["decision"] = sanitizeDecisionValue(value, active)
+		}
+	}
+	for _, row := range export.InteractionLedger {
+		if value, ok := row["decision"]; ok {
+			row["decision"] = sanitizeDecisionValue(value, active)
+		}
+		if value, ok := row["trace_payload"]; ok {
+			row["trace_payload"] = sanitizeTraceValue(value, active)
+		}
+	}
+}
+
+func sanitizeTraceValue(value any, active map[string]bool) any {
+	trace, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	if decision, exists := trace["relationshipDecision"]; exists {
+		trace["relationshipDecision"] = sanitizeDecisionValue(decision, active)
+	}
+	if recall, exists := trace["memoryRecall"]; exists {
+		trace["memoryRecall"] = sanitizeRecallValue(recall, active)
+	}
+	return trace
+}
+
+func sanitizeDecisionValue(value any, active map[string]bool) any {
+	decision, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	if memories, exists := decision["memories"]; exists {
+		decision["memories"] = filterExportMemoryList(memories, active)
+	}
+	if recall, exists := decision["memoryRecall"]; exists {
+		decision["memoryRecall"] = sanitizeRecallValue(recall, active)
+	}
+	return decision
+}
+
+func sanitizeRecallValue(value any, active map[string]bool) any {
+	recall, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	for _, key := range []string{"candidates", "selected"} {
+		if list, exists := recall[key]; exists {
+			recall[key] = filterExportRecallList(list, active)
+		}
+	}
+	return recall
+}
+
+func filterExportMemoryList(value any, active map[string]bool) any {
+	items, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	kept := make([]any, 0, len(items))
+	for _, item := range items {
+		memory, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := memory["id"].(string); id != "" && active[id] {
+			kept = append(kept, memory)
+		}
+	}
+	return kept
+}
+
+func filterExportRecallList(value any, active map[string]bool) any {
+	items, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	kept := make([]any, 0, len(items))
+	for _, item := range items {
+		candidate, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := candidate["memoryId"].(string); id != "" && active[id] {
+			kept = append(kept, candidate)
+		}
+	}
+	return kept
 }
 
 func (s *PostgresStore) RequestDeletion(ctx context.Context, userID, reason string) (Status, error) {
@@ -260,6 +381,7 @@ func (s *PostgresStore) ProcessDeletion(ctx context.Context, userID string) (err
 		`DELETE FROM pending_match_observations WHERE user_id = $1`,
 		`DELETE FROM conversation_turns WHERE user_id = $1`,
 		`DELETE FROM agent_traces WHERE user_id = $1`,
+		`DELETE FROM relationship_memory_index WHERE user_id = $1`,
 		`DELETE FROM relationship_memories WHERE user_id = $1`,
 		`DELETE FROM relationship_states WHERE user_id = $1`,
 		`DELETE FROM match_companion_states WHERE user_id = $1`,
@@ -305,6 +427,7 @@ func (s *PostgresStore) CleanupExpired(ctx context.Context) error {
 		`DELETE FROM conversation_turns WHERE deleted_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now())`,
 		`DELETE FROM agent_traces WHERE deleted_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now())`,
 		`DELETE FROM relationship_memories WHERE deleted_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now())`,
+		`DELETE FROM relationship_memory_index idx WHERE NOT EXISTS (SELECT 1 FROM relationship_memories m WHERE m.id = idx.memory_id AND m.deleted_at IS NULL)`,
 		`DELETE FROM interaction_decisions WHERE deleted_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now())`,
 		`DELETE FROM user_sessions WHERE expires_at <= now() OR revoked_at IS NOT NULL`,
 	} {

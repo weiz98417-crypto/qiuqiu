@@ -184,6 +184,7 @@ type Trace struct {
 	Observation           *observation.PendingObservation `json:"observation,omitempty"`
 	ObservationResolution *observation.Resolution         `json:"observationResolution,omitempty"`
 	RelationshipDecision  *relationship.Decision          `json:"relationshipDecision,omitempty"`
+	MemoryRecall          *relationship.MemoryRecall      `json:"memoryRecall,omitempty"`
 	Talkativeness         string                          `json:"talkativeness,omitempty"`
 	TalkativenessChanged  bool                            `json:"talkativenessChanged,omitempty"`
 	PromptVersion         string                          `json:"promptVersion,omitempty"`

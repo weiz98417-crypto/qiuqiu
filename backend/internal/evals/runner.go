@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -91,7 +92,11 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 	result := CaseResult{ID: evalCase.ID, Suite: evalCase.Suite, Tags: evalCase.Tags, Scores: map[string]float64{}}
 	store := matchstate.NewStore()
 	tools := companion.NewStoreMemoryTools(store)
-	agent := companion.NewAgent(tools).WithDirector(relationship.NewDirector(relationship.NewMemoryRepository()))
+	baseTime := time.Date(2026, 7, 10, 20, 0, 0, 0, time.UTC)
+	repository := relationship.NewMemoryRepository()
+	evalClock := func() time.Time { return baseTime.Add(time.Hour) }
+	director := relationship.NewDirector(repository).WithNow(evalClock)
+	agent := companion.NewAgent(tools).WithDirector(director)
 	if evalCase.Realizer != nil {
 		agent.WithRealizer(scriptedRealizer{fixture: *evalCase.Realizer}, time.Second)
 	}
@@ -100,7 +105,6 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 		result.addFailure("truth", fmt.Sprintf("set config: %v", err))
 		return result.finish(startedAt)
 	}
-	baseTime := time.Date(2026, 7, 10, 20, 0, 0, 0, time.UTC)
 	if evalCase.Preferences != nil {
 		userID := evalCase.Preferences.UserID
 		if strings.TrimSpace(userID) == "" {
@@ -114,16 +118,26 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 
 	eventIDs := map[string]string{}
 	for _, step := range evalCase.Events {
-		if err := syncEvalClock(store, matchID, step.Event); err != nil {
-			result.addFailure("truth", fmt.Sprintf("event %s clock: %v", step.Key, err))
-			continue
+		if strings.TrimSpace(step.Revoke) == "" {
+			if err := syncEvalClock(store, matchID, step.Event); err != nil {
+				result.addFailure("truth", fmt.Sprintf("event %s clock: %v", step.Key, err))
+				continue
+			}
 		}
 		var created matchstate.MatchEvent
 		var snapshot matchstate.Snapshot
 		var err error
-		if step.Corrects == "" {
+		switch {
+		case step.Revoke != "":
+			factID := eventIDs[step.Revoke]
+			if factID == "" {
+				result.addFailure("truth", fmt.Sprintf("event %s revokes unknown key %q", step.Key, step.Revoke))
+				continue
+			}
+			created, snapshot, err = store.RevokeFact(matchID, factID, "eval-operator")
+		case step.Corrects == "":
 			created, snapshot, err = store.Create(matchID, step.Event)
-		} else {
+		default:
 			created, snapshot, err = store.Correct(matchID, eventIDs[step.Corrects], step.Event)
 		}
 		if step.ExpectError {
@@ -144,8 +158,12 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 
 	for index, turn := range evalCase.Turns {
 		turnStartedAt := time.Now()
+		turnMatchID := strings.TrimSpace(turn.MatchID)
+		if turnMatchID == "" {
+			turnMatchID = matchID
+		}
 		response, err := agent.HandleMessage(ctx, companion.MessageRequest{
-			MatchID: matchID,
+			MatchID: turnMatchID,
 			UserID:  turn.UserID,
 			Text:    turn.Text,
 			Voice:   turn.Voice,
@@ -165,6 +183,9 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 
 	if evalCase.VoiceStreaming != nil {
 		result.Steps = append(result.Steps, runVoiceStreamingFixture(ctx, *evalCase.VoiceStreaming))
+	}
+	if evalCase.MemoryControl != nil {
+		result.Steps = append(result.Steps, runMemoryControlFixture(ctx, matchID, director, *evalCase.MemoryControl, baseTime)...)
 	}
 	if evalCase.Final.Score != nil {
 		snapshot := store.Snapshot(matchID)
@@ -249,6 +270,59 @@ func evalCriticalEvent(eventType string) bool {
 }
 
 func gradeTurn(result *StepResult, response companion.Response, expect TurnExpectation, eventIDs map[string]string) {
+	var recalledMemories []relationship.RelationshipMemory
+	if response.Trace.RelationshipDecision != nil {
+		recalledMemories = response.Trace.RelationshipDecision.Memories
+	}
+	recallTrace := response.Trace.MemoryRecall
+	if expect.MemoryRecallDegraded != nil {
+		got := false
+		if recallTrace != nil {
+			got = recallTrace.VectorDegraded
+		}
+		if got != *expect.MemoryRecallDegraded {
+			result.Failures = append(result.Failures, Failure{Category: "memory", Message: fmt.Sprintf("memoryRecall vectorDegraded got %v, want %v", got, *expect.MemoryRecallDegraded)})
+		}
+	}
+	if expect.MemoryRecallSuppressed != nil {
+		got := false
+		if recallTrace != nil {
+			got = recallTrace.Suppressed
+		}
+		if got != *expect.MemoryRecallSuppressed {
+			result.Failures = append(result.Failures, Failure{Category: "memory", Message: fmt.Sprintf("memoryRecall suppressed got %v, want %v", got, *expect.MemoryRecallSuppressed)})
+		}
+	}
+	if len(expect.RecalledMemoryKinds) > 0 || len(expect.ForbidMemoryKinds) > 0 {
+		kinds := make(map[string]bool, len(recalledMemories))
+		for _, memory := range recalledMemories {
+			kinds[memory.Kind] = true
+		}
+		for _, kind := range expect.RecalledMemoryKinds {
+			if !kinds[kind] {
+				result.Failures = append(result.Failures, Failure{Category: "memory", Message: fmt.Sprintf("recalled memories missing kind %q (got %v)", kind, memoryKindsOf(recalledMemories))})
+			}
+		}
+		for _, kind := range expect.ForbidMemoryKinds {
+			if kinds[kind] {
+				result.Failures = append(result.Failures, Failure{Category: "memory", Message: fmt.Sprintf("recalled memories contain forbidden kind %q", kind)})
+			}
+		}
+	}
+	if len(expect.RecalledMemoryMustMention) > 0 || len(expect.RecalledMemoryMustNotMention) > 0 {
+		raw, _ := json.Marshal(recalledMemories)
+		text := string(raw)
+		for _, value := range expect.RecalledMemoryMustMention {
+			if !strings.Contains(text, value) {
+				result.Failures = append(result.Failures, Failure{Category: "memory", Message: fmt.Sprintf("recalled memory payload must mention %q", value)})
+			}
+		}
+		for _, value := range expect.RecalledMemoryMustNotMention {
+			if strings.Contains(text, value) {
+				result.Failures = append(result.Failures, Failure{Category: "memory", Message: fmt.Sprintf("recalled memory payload must not mention %q", value)})
+			}
+		}
+	}
 	if expect.Intent != "" && response.Intent != expect.Intent {
 		result.Failures = append(result.Failures, Failure{Category: "trajectory", Message: fmt.Sprintf("intent got %q, want %q", response.Intent, expect.Intent)})
 	}

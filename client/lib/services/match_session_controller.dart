@@ -51,6 +51,7 @@ class MatchSessionState {
   final String? motion;
   final CompanionPresentation? activePresentation;
   final int pendingAudioCount;
+  final int memoryControlRevision;
   final List<AudioInputViewData> audioInputDevices;
   final String selectedAudioInputId;
   final String activeAudioInputId;
@@ -78,6 +79,7 @@ class MatchSessionState {
     this.motion = 'idle',
     this.activePresentation,
     this.pendingAudioCount = 0,
+    this.memoryControlRevision = 0,
     this.audioInputDevices = const [
       AudioInputViewData(id: '', label: '系统默认麦克风'),
     ],
@@ -114,6 +116,7 @@ class MatchSessionState {
     CompanionPresentation? activePresentation,
     bool clearPresentation = false,
     int? pendingAudioCount,
+    int? memoryControlRevision,
     List<AudioInputViewData>? audioInputDevices,
     String? selectedAudioInputId,
     String? activeAudioInputId,
@@ -145,6 +148,8 @@ class MatchSessionState {
           ? null
           : (activePresentation ?? this.activePresentation),
       pendingAudioCount: pendingAudioCount ?? this.pendingAudioCount,
+      memoryControlRevision:
+          memoryControlRevision ?? this.memoryControlRevision,
       audioInputDevices: audioInputDevices ?? this.audioInputDevices,
       selectedAudioInputId: selectedAudioInputId ?? this.selectedAudioInputId,
       activeAudioInputId: activeAudioInputId ?? this.activeAudioInputId,
@@ -221,6 +226,25 @@ class MatchSessionController extends ChangeNotifier {
     _commands.add(SendSocketCommand({'type': 'identify', 'userId': userId}));
     _commands
         .add(SendSocketCommand({'type': 'session_opened', 'userId': userId}));
+  }
+
+  MatchSessionState requestMemoryControl(
+    String action, {
+    String? memoryId,
+    bool confirm = false,
+  }) {
+    final payload = <String, dynamic>{
+      'type': 'memory_control',
+      'action': action,
+    };
+    if (memoryId != null && memoryId.trim().isNotEmpty) {
+      payload['memoryId'] = memoryId.trim();
+    }
+    if (action == 'clear') {
+      payload['confirm'] = confirm;
+    }
+    _commands.add(SendSocketCommand(payload));
+    return _state;
   }
 
   bool beginLeaving() {
@@ -394,6 +418,27 @@ class MatchSessionController extends ChangeNotifier {
         return connected
             ? socketConnected()
             : socketDisconnected(failed: failed);
+      case MemoryControlResultSessionEvent(
+          :final action,
+          :final ok,
+          :final error,
+        ):
+        if (ok) {
+          final message = switch (action) {
+            'delete' => '已经忘掉这条记忆',
+            'clear' => '已经清空记忆',
+            _ => '记忆已更新',
+          };
+          _publish(_state.copyWith(
+            memoryControlRevision: _state.memoryControlRevision + 1,
+            notice: message,
+          ));
+        } else {
+          _publish(_state.copyWith(
+            notice: error == 'not_found' ? '这条记忆已经不在了' : '记忆操作没成功，请稍后再试',
+          ));
+        }
+        return _state;
       case PlaybackSessionEvent(
           :final status,
           :final traceId,
@@ -1297,6 +1342,19 @@ class SocketSessionEvent extends MatchSessionEvent {
   final bool connected;
   final bool failed;
   const SocketSessionEvent({required this.connected, this.failed = false});
+}
+
+class MemoryControlResultSessionEvent extends MatchSessionEvent {
+  final String action;
+  final bool ok;
+  final String error;
+  final int deletedCount;
+  const MemoryControlResultSessionEvent({
+    required this.action,
+    required this.ok,
+    this.error = '',
+    this.deletedCount = 0,
+  });
 }
 
 class PlaybackSessionEvent extends MatchSessionEvent {

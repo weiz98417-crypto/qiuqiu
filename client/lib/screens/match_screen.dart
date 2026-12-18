@@ -10,6 +10,7 @@ import 'package:vibration/vibration.dart';
 export '../services/match_view_data.dart';
 
 import '../services/audio_player.dart';
+import '../services/memory_service.dart';
 import '../services/preferences_service.dart';
 import '../services/recorder_stub.dart';
 import '../services/session_service.dart';
@@ -52,6 +53,7 @@ class _MatchScreenState extends State<MatchScreen> {
   final AudioPlayerService _audio = AudioPlayerService();
   final PreferencesService _preferences = PreferencesService();
   final SessionService _sessions = SessionService();
+  final MemoryService _memoryService = MemoryService();
   final MatchOverviewService _overviewService = MatchOverviewService();
   late final MatchSessionController _sessionController;
   final VADService _vad = VADService();
@@ -75,6 +77,7 @@ class _MatchScreenState extends State<MatchScreen> {
   bool _textMode = false;
   bool _isHoldingToTalk = false;
   String _userId = '';
+  String _accessToken = '';
   int _signalSequence = 0;
   Timer? _presentationReturnTimer;
   Timer? _clockTicker;
@@ -249,6 +252,7 @@ class _MatchScreenState extends State<MatchScreen> {
       if (!mounted) return;
       setState(() {
         _userId = session.userId;
+        _accessToken = session.accessToken;
       });
       _socket.connect(_socketUrl(), token: session.accessToken);
     } catch (_) {
@@ -267,7 +271,10 @@ class _MatchScreenState extends State<MatchScreen> {
       if (mounted) {
         setState(() {
           _userId = session.userId;
+          _accessToken = session.accessToken;
         });
+      } else {
+        _accessToken = session.accessToken;
       }
       return session.accessToken;
     } catch (_) {
@@ -428,6 +435,15 @@ class _MatchScreenState extends State<MatchScreen> {
         break;
       case 'preferences':
         _handlePreferencesMessage(message);
+        break;
+      case 'memory_control_result':
+        _sessionController.dispatch(MemoryControlResultSessionEvent(
+          action: message['action']?.toString() ?? '',
+          ok: message['ok'] == true,
+          error: message['error']?.toString() ?? '',
+          deletedCount: _integer(message['deletedCount']) ?? 0,
+        ));
+        _runSessionCommands();
         break;
       case 'voice_status':
         _handleVoiceStatus(message);
@@ -1124,8 +1140,14 @@ class _MatchScreenState extends State<MatchScreen> {
     final saved = await Navigator.push<UserProfile>(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            SettingsScreen(initialProfile: _profile, onSave: _preferences.save),
+        builder: (_) => SettingsScreen(
+          initialProfile: _profile,
+          onSave: _preferences.save,
+          memoryService: _memoryService,
+          baseUrl: normalizeAPIBaseURL(_socketUrl()),
+          accessToken: _accessToken,
+          accessTokenProvider: _refreshSessionToken,
+        ),
       ),
     );
     if (saved == null || !mounted) return;
@@ -1257,6 +1279,7 @@ class _MatchScreenState extends State<MatchScreen> {
     unawaited(_audio.dispose());
     unawaited(_socket.dispose());
     _sessions.close();
+    _memoryService.close();
     _overviewService.close();
     super.dispose();
   }

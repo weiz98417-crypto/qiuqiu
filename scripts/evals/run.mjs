@@ -60,7 +60,7 @@ await runCommand('go', ['run', './cmd/evals', '-suite', 'all', '-gate', gateMode
 await runCommand('node', [join('scripts', 'voice-ui-smoke.mjs')], { cwd: repoRoot, env: evalEnvironment });
 
 if (tier !== 'offline' && process.env.DATABASE_URL) {
-  await runCommand('go', ['test', './internal/matchstate', './internal/companion', './internal/relationship', './internal/privacy', './internal/operatorwrite', './internal/interaction', './internal/conversation', '-run', 'Postgres', '-count=1'], { cwd: backendDir, env: evalEnvironment });
+  await runCommand('go', ['test', './internal/matchstate', './internal/companion', './internal/relationship', './internal/privacy', './internal/operatorwrite', './internal/interaction', './internal/conversation', './internal/memoryindex', './internal/memorycontrol', '-run', 'Postgres', '-count=1'], { cwd: backendDir, env: evalEnvironment });
 } else if (tier !== 'offline') {
   await writeJSONArtifact('postgres-status.json', {
     tier,

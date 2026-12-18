@@ -36,8 +36,9 @@ type Signal struct {
 	User         *UserSignal        `json:"user,omitempty"`
 	Match        *MatchSignal       `json:"match,omitempty"`
 	Delivery     *DeliverySignal    `json:"delivery,omitempty"`
-	Preferences  *PreferencesSignal `json:"preferences,omitempty"`
-	Grounding    GroundedContent    `json:"grounding"`
+	Preferences  *PreferencesSignal  `json:"preferences,omitempty"`
+	Episode      *MatchEpisodeInput  `json:"episode,omitempty"`
+	Grounding    GroundedContent     `json:"grounding"`
 }
 
 type UserSignal struct {
@@ -74,6 +75,8 @@ type UserCue struct {
 
 type MatchSignal struct {
 	EventID               string `json:"eventId"`
+	FactID                string `json:"factId,omitempty"`
+	FactStatus            string `json:"factStatus,omitempty"`
 	EventType             string `json:"eventType"`
 	Intensity             int    `json:"intensity"`
 	Confirmed             bool   `json:"confirmed"`
@@ -86,6 +89,21 @@ type MatchSignal struct {
 	TeamName              string `json:"teamName,omitempty"`
 	PlayerName            string `json:"playerName,omitempty"`
 	RevisionOf            string `json:"revisionOf,omitempty"`
+	EpisodeOnly           bool   `json:"episodeOnly,omitempty"`
+}
+
+// MatchEpisodeInput is the deterministic phase-boundary payload supplied by the
+// companion layer from confirmed public facts and explicit user expressions.
+type MatchEpisodeInput struct {
+	MatchID      string
+	Phase        string
+	HomeTeam     string
+	AwayTeam     string
+	Score        string
+	Competition  string
+	KeyEvents    []MatchEpisodeEvent
+	UserMoments  []string
+	FactRevision string
 }
 
 type DeliverySignal struct {
@@ -247,10 +265,11 @@ type ExpectedVersions struct {
 }
 
 type StateUpdate struct {
-	Relationship RelationshipState
-	Match        MatchCompanionState
-	Memories     []RelationshipMemory
-	Decision     Decision
+	Relationship     RelationshipState
+	Match            MatchCompanionState
+	Memories         []RelationshipMemory
+	DeletedMemoryIDs []string
+	Decision         Decision
 }
 
 type Decision struct {
@@ -265,6 +284,7 @@ type Decision struct {
 	Speech        *SpeechPlan          `json:"speech,omitempty"`
 	Memories      []RelationshipMemory `json:"memories,omitempty"`
 	UsedMemoryIDs []string             `json:"usedMemoryIds,omitempty"`
+	MemoryRecall  *MemoryRecall        `json:"memoryRecall,omitempty"`
 	PlaybackState string               `json:"playbackState,omitempty"`
 	ReasonCodes   []string             `json:"reasonCodes"`
 	CreatedAt     time.Time            `json:"createdAt"`
@@ -320,7 +340,33 @@ const (
 	MemoryKindRitual         = "ritual"
 	MemoryKindBanterEvidence = "banter_evidence"
 	MemoryKindTasteEvidence  = "taste_evidence"
+	MemoryKindMatchEpisode   = "match_episode"
 )
+
+type MatchEpisodeEvent struct {
+	FactID       string `json:"factId,omitempty"`
+	EventID      string `json:"eventId,omitempty"`
+	FactRevision int    `json:"factRevision,omitempty"`
+	EventType    string `json:"eventType"`
+	Description  string `json:"description,omitempty"`
+	PlayerName   string `json:"playerName,omitempty"`
+	TeamName     string `json:"teamName,omitempty"`
+	Clock        string `json:"clock,omitempty"`
+}
+
+type MatchEpisodePayload struct {
+	MatchID      string              `json:"matchId"`
+	Phase        string              `json:"phase"`
+	HomeTeam     string              `json:"homeTeam"`
+	AwayTeam     string              `json:"awayTeam"`
+	Score        string              `json:"score"`
+	Competition  string              `json:"competition,omitempty"`
+	KeyEvents    []MatchEpisodeEvent `json:"keyEvents,omitempty"`
+	UserMoments  []string            `json:"userMoments,omitempty"`
+	Summary      string              `json:"summary"`
+	FactRevision string              `json:"factRevision,omitempty"`
+	Revoked      bool                `json:"revoked,omitempty"`
+}
 
 type TasteMemoryPayload struct {
 	Subject   string `json:"subject"`

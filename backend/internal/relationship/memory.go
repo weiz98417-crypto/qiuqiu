@@ -8,12 +8,12 @@ import (
 	"time"
 )
 
-func applyRelationshipMemory(state *StateBundle, signal Signal, now time.Time) []string {
+func applyRelationshipMemory(state *StateBundle, signal Signal, now time.Time, episodeTTL time.Duration) []string {
 	if signal.Kind == SignalDeliveryResult && signal.Delivery != nil {
 		return applyRelationshipMemoryDelivery(state, *signal.Delivery)
 	}
-	if signal.Kind == SignalMatchEvent && signal.Match != nil {
-		return applySharedMomentMemory(state, signal, now)
+	if signal.Kind == SignalMatchEvent {
+		return applyRelationshipMatchMemory(state, signal, now, episodeTTL)
 	}
 	if signal.Kind != SignalUserTurn || signal.User == nil {
 		return nil
@@ -107,42 +107,283 @@ func applyRelationshipMemoryDelivery(state *StateBundle, delivery DeliverySignal
 	return reasons
 }
 
-func selectRelationshipMemories(state *StateBundle, signal Signal, now time.Time, decisionID string, limit int) []RelationshipMemory {
-	if limit <= 0 || signal.Kind != SignalUserTurn || signal.User == nil {
+func applyRelationshipMatchMemory(state *StateBundle, signal Signal, now time.Time, episodeTTL time.Duration) []string {
+	reasons := make([]string, 0, 4)
+	if signal.Episode != nil {
+		reasons = append(reasons, applyMatchEpisodeMemory(state, signal, now, episodeTTL)...)
+	}
+	if signal.Match == nil {
+		return reasons
+	}
+	if signal.Match.EpisodeOnly {
+		reasons = append(reasons, applyMatchEpisodeRevocation(state, signal, now)...)
+		return reasons
+	}
+	reasons = append(reasons, applySharedMomentMemory(state, signal, now)...)
+	reasons = append(reasons, applyMatchEpisodeRevocation(state, signal, now)...)
+	return reasons
+}
+
+func applyMatchEpisodeMemory(state *StateBundle, signal Signal, now time.Time, episodeTTL time.Duration) []string {
+	input := signal.Episode
+	if input == nil {
 		return nil
 	}
-	text := strings.TrimSpace(signal.User.Text)
-	cues := mergeUserCues(signal.User.Cues, inferUserCues(text))
-	selected := make([]RelationshipMemory, 0, limit)
-	for index := range state.Memories {
-		memory := &state.Memories[index]
-		if memory.Status != "active" || (memory.ExpiresAt != nil && !memory.ExpiresAt.After(now)) {
+	phase := normalizeEpisodePhase(input.Phase)
+	if phase == "" {
+		return nil
+	}
+	matchID := strings.TrimSpace(input.MatchID)
+	if matchID == "" {
+		matchID = strings.TrimSpace(signal.MatchID)
+	}
+	if matchID == "" {
+		return nil
+	}
+	keyEvents := make([]MatchEpisodeEvent, 0, len(input.KeyEvents))
+	for _, event := range input.KeyEvents {
+		event.EventType = strings.TrimSpace(event.EventType)
+		if event.EventType == "" || isEpisodePhaseEventType(event.EventType) {
 			continue
 		}
-		matched := false
-		switch memory.Kind {
-		case MemoryKindTasteEvidence:
-			var payload TasteMemoryPayload
-			matched = json.Unmarshal(memory.Payload, &payload) == nil && payload.Subject != "" && strings.Contains(text, payload.Subject)
-		case MemoryKindOpenThread:
-			matched = hasCue(cues, CueOpenThreadReady)
-		case MemoryKindSharedMoment:
-			matched = hasCue(cues, CueSharedMomentRecalled)
-		}
-		if !matched {
-			continue
-		}
-		usedAt := now
-		memory.LastUsedAt = &usedAt
-		if memory.Kind == MemoryKindOpenThread {
-			memory.PendingDecisionIDs = []string{decisionID}
-		}
-		selected = append(selected, cloneRelationshipMemory(*memory))
-		if len(selected) == limit {
+		keyEvents = append(keyEvents, event)
+		if len(keyEvents) == 6 {
 			break
 		}
 	}
-	return selected
+	userMoments := make([]string, 0, 2)
+	for _, moment := range input.UserMoments {
+		if trimmed := strings.TrimSpace(moment); trimmed != "" {
+			userMoments = append(userMoments, trimmed)
+		}
+		if len(userMoments) == 2 {
+			break
+		}
+	}
+	if len(userMoments) == 0 {
+		userMoments = explicitUserMomentsForMatch(state, signal.UserID, matchID)
+	}
+	payload := MatchEpisodePayload{
+		MatchID:      matchID,
+		Phase:        phase,
+		HomeTeam:     strings.TrimSpace(input.HomeTeam),
+		AwayTeam:     strings.TrimSpace(input.AwayTeam),
+		Score:        strings.TrimSpace(input.Score),
+		Competition:  strings.TrimSpace(input.Competition),
+		KeyEvents:    keyEvents,
+		UserMoments:  userMoments,
+		FactRevision: strings.TrimSpace(input.FactRevision),
+	}
+	payload.Summary = BuildMatchEpisodeSummary(phase, payload.HomeTeam, payload.AwayTeam, payload.Score, payload.KeyEvents, payload.UserMoments)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	if episodeTTL <= 0 {
+		episodeTTL = 90 * 24 * time.Hour
+	}
+	expiresAt := now.Add(episodeTTL)
+	memory := RelationshipMemory{
+		ID:            relationshipMemoryID(signal.UserID, MemoryKindMatchEpisode, matchID+"|"+phase),
+		UserID:        signal.UserID,
+		MatchID:       matchID,
+		Kind:          MemoryKindMatchEpisode,
+		Payload:       encoded,
+		Confidence:    1,
+		SourceTraceID: fallbackMemorySource(signal),
+		Status:        "active",
+		CreatedAt:     now,
+		ExpiresAt:     &expiresAt,
+	}
+	upsertRelationshipMemory(&state.Memories, memory)
+	return []string{"match_episode_memory_recorded"}
+}
+
+func applyMatchEpisodeRevocation(state *StateBundle, signal Signal, now time.Time) []string {
+	match := signal.Match
+	if match == nil {
+		return nil
+	}
+	targetEvent := strings.TrimSpace(match.RevisionOf)
+	if targetEvent == "" {
+		switch {
+		case strings.EqualFold(strings.TrimSpace(match.FactStatus), "revoked"),
+			strings.EqualFold(strings.TrimSpace(match.EventType), "goal_cancelled"),
+			strings.EqualFold(strings.TrimSpace(match.EventType), "score_correction"):
+			targetEvent = strings.TrimSpace(match.EventID)
+		}
+	}
+	factID := strings.TrimSpace(match.FactID)
+	if targetEvent == "" && factID == "" {
+		return nil
+	}
+	reasons := make([]string, 0, 1)
+	for index := range state.Memories {
+		memory := &state.Memories[index]
+		if memory.Kind != MemoryKindMatchEpisode || memory.Status != "active" {
+			continue
+		}
+		if memory.MatchID != "" && signal.MatchID != "" && memory.MatchID != signal.MatchID {
+			continue
+		}
+		var payload MatchEpisodePayload
+		if json.Unmarshal(memory.Payload, &payload) != nil || len(payload.KeyEvents) == 0 {
+			continue
+		}
+		kept := make([]MatchEpisodeEvent, 0, len(payload.KeyEvents))
+		removed := false
+		for _, event := range payload.KeyEvents {
+			if episodeEventMatches(event, targetEvent, factID) {
+				removed = true
+				continue
+			}
+			kept = append(kept, event)
+		}
+		if !removed {
+			continue
+		}
+		payload.KeyEvents = kept
+		payload.Summary = BuildMatchEpisodeSummary(payload.Phase, payload.HomeTeam, payload.AwayTeam, payload.Score, kept, payload.UserMoments)
+		if strings.TrimSpace(signal.FactRevision) != "" {
+			payload.FactRevision = strings.TrimSpace(signal.FactRevision)
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			continue
+		}
+		memory.Payload = encoded
+		reasons = append(reasons, "match_episode_event_revoked")
+	}
+	return reasons
+}
+
+func episodeEventMatches(event MatchEpisodeEvent, targetEvent, factID string) bool {
+	if targetEvent != "" && (event.EventID == targetEvent || event.FactID == targetEvent) {
+		return true
+	}
+	if factID != "" && (event.FactID == factID || event.EventID == factID) {
+		return true
+	}
+	return false
+}
+
+func explicitUserMomentsForMatch(state *StateBundle, userID, matchID string) []string {
+	moments := make([]string, 0, 2)
+	for _, memory := range state.Memories {
+		if memory.Status != "active" || memory.UserID != userID || memory.MatchID != matchID {
+			continue
+		}
+		switch memory.Kind {
+		case MemoryKindOpenThread:
+			var payload OpenThreadMemoryPayload
+			if json.Unmarshal(memory.Payload, &payload) == nil && strings.TrimSpace(payload.Topic) != "" {
+				moments = append(moments, strings.TrimSpace(payload.Topic))
+			}
+		case MemoryKindTasteEvidence:
+			var payload TasteMemoryPayload
+			if json.Unmarshal(memory.Payload, &payload) == nil && strings.TrimSpace(payload.Subject) != "" {
+				moments = append(moments, strings.TrimSpace(payload.Subject))
+			}
+		}
+		if len(moments) == 2 {
+			break
+		}
+	}
+	return moments
+}
+
+func normalizeEpisodePhase(phase string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.ReplaceAll(phase, "-", "_"))) {
+	case "halftime", "half_time":
+		return "halftime"
+	case "fulltime", "full_time", "finished", "match_end":
+		return "fulltime"
+	default:
+		return ""
+	}
+}
+
+func isEpisodePhaseEventType(eventType string) bool {
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "halftime", "half_time", "fulltime", "full_time", "finished", "match_end", "operator_note":
+		return true
+	default:
+		return false
+	}
+}
+
+// BuildMatchEpisodeSummary renders a deterministic summary from explicit fields
+// only. It never calls a model and never invents events.
+func BuildMatchEpisodeSummary(phase, homeTeam, awayTeam, score string, keyEvents []MatchEpisodeEvent, userMoments []string) string {
+	homeTeam = strings.TrimSpace(homeTeam)
+	awayTeam = strings.TrimSpace(awayTeam)
+	score = strings.TrimSpace(score)
+	fixture := "这场比赛"
+	switch {
+	case homeTeam != "" && awayTeam != "" && score != "":
+		fixture = homeTeam + " " + score + " " + awayTeam
+	case homeTeam != "" && awayTeam != "":
+		fixture = homeTeam + "对" + awayTeam
+	case homeTeam != "":
+		fixture = homeTeam
+	case awayTeam != "":
+		fixture = awayTeam
+	}
+	phaseLabel := "半场结束"
+	if normalizeEpisodePhase(phase) == "fulltime" {
+		phaseLabel = "全场结束"
+	}
+	parts := []string{"和你看的" + fixture, phaseLabel}
+	for _, event := range keyEvents {
+		if text := matchEpisodeEventText(event); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	moments := make([]string, 0, len(userMoments))
+	for _, moment := range userMoments {
+		if trimmed := strings.TrimSpace(moment); trimmed != "" {
+			moments = append(moments, trimmed)
+		}
+	}
+	if len(moments) > 0 {
+		parts = append(parts, "你提过"+strings.Join(moments, "、"))
+	}
+	return strings.Join(parts, "，")
+}
+
+func matchEpisodeEventText(event MatchEpisodeEvent) string {
+	if description := strings.TrimSpace(event.Description); description != "" {
+		return description
+	}
+	label := ""
+	switch strings.ToLower(strings.TrimSpace(event.EventType)) {
+	case "goal":
+		label = "进球"
+	case "penalty":
+		label = "点球破门"
+	case "penalty_awarded":
+		label = "获得点球"
+	case "red_card":
+		label = "红牌"
+	case "yellow_card":
+		label = "黄牌"
+	case "var_result", "var_check":
+		label = "VAR介入"
+	case "goal_cancelled":
+		label = "进球被取消"
+	case "score_correction":
+		label = "比分更正"
+	default:
+		label = strings.TrimSpace(event.EventType)
+	}
+	subject := strings.TrimSpace(event.PlayerName)
+	if subject == "" {
+		subject = strings.TrimSpace(event.TeamName)
+	}
+	if subject != "" && label != "" {
+		return subject + label
+	}
+	return label
 }
 
 func applySharedMomentMemory(state *StateBundle, signal Signal, now time.Time) []string {

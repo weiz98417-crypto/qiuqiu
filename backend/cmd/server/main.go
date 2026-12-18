@@ -26,6 +26,8 @@ import (
 	"qiuqiu/internal/directordraft"
 	"qiuqiu/internal/interaction"
 	"qiuqiu/internal/matchstate"
+	"qiuqiu/internal/memorycontrol"
+	"qiuqiu/internal/memoryindex"
 	"qiuqiu/internal/modelgateway"
 	"qiuqiu/internal/observation"
 	"qiuqiu/internal/operatorwrite"
@@ -73,6 +75,18 @@ func main() {
 	var textGateway *modelgateway.Gateway
 	if llmClient != nil {
 		textGateway = modelgateway.New(llmClient, cfg.MiMoModel, cfg.CompanionRealizerModel)
+	}
+	embeddingGateway := textGateway
+	if embeddingGateway == nil && cfg.EmbeddingConfigured() {
+		embeddingGateway = modelgateway.New(nil, cfg.MiMoModel, cfg.CompanionRealizerModel)
+	}
+	if embeddingGateway != nil {
+		embeddingGateway.ConfigureEmbedding(modelgateway.EmbeddingConfig{
+			BaseURL: cfg.EmbeddingBaseURL,
+			APIKey:  cfg.EmbeddingAPIKey,
+			Model:   cfg.EmbeddingModel,
+			Timeout: cfg.EmbeddingTimeout(),
+		})
 	}
 	ttsClient := configuredSpeechSynthesizer(cfg)
 	asrClient := asr.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-asr")
@@ -241,7 +255,46 @@ func main() {
 		defer postgresRelationshipRepository.Close()
 		relationshipRepository = postgresRelationshipRepository
 	}
-	companionAgent.WithDirector(relationship.NewDirector(relationshipRepository))
+	var memoryIndexStore memoryindex.Store = memoryindex.NewMemoryStore()
+	if cfg.DatabaseURL != "" {
+		postgresMemoryIndex, err := memoryindex.OpenPostgresStore(context.Background(), cfg.DatabaseURL)
+		if err != nil {
+			log.Fatalf("relationship memory index store: %v", err)
+		}
+		defer postgresMemoryIndex.Close()
+		memoryIndexStore = postgresMemoryIndex
+	}
+	memoryIndexService := memoryindex.NewService(memoryIndexStore, memoryindex.NewGatewayEmbedder(embeddingGateway)).
+		WithEmbedTimeout(cfg.EmbeddingTimeout())
+	director := relationship.NewDirector(relationshipRepository).
+		WithRecallConfig(relationship.RecallConfig{
+			Enabled:             cfg.MemoryRecallEnabled,
+			TopK:                cfg.MemoryRecallTopK,
+			MaxPerKind:          cfg.MemoryRecallMaxPerKind,
+			MinScore:            cfg.MemoryRecallMinScore,
+			RRFK:                cfg.MemoryRecallRRFK,
+			VectorWeight:        cfg.MemoryRecallVectorWeight,
+			LexicalWeight:       cfg.MemoryRecallLexicalWeight,
+			HalfLifeDays:        cfg.MemoryRecallHalfLifeDays,
+			EpisodeHalfLifeDays: cfg.MemoryRecallHalfLifeDays * 2,
+		}).
+		WithMemoryRecallIndex(memoryIndexService).
+		WithMemoryIndexSync(memoryIndexService).
+		WithMatchEpisodeTTL(time.Duration(cfg.MatchEpisodeTTLDays) * 24 * time.Hour)
+	companionAgent.WithDirector(director)
+	memoryControlService := memorycontrol.NewService(director, interactionLedger, privacyService)
+	if cfg.MemoryRecallEnabled {
+		go func() {
+			rebuildCtx, rebuildCancel := context.WithTimeout(cleanupCtx, 30*time.Second)
+			defer rebuildCancel()
+			rebuilt, err := relationship.RebuildMemoryIndexForAllUsers(rebuildCtx, relationshipRepository, memoryIndexService, time.Now().UTC())
+			if err != nil {
+				log.Printf("relationship memory index rebuild error: %v", err)
+			} else if rebuilt > 0 {
+				log.Printf("relationship memory index rebuilt users=%d", rebuilt)
+			}
+		}()
+	}
 	relationshipResetter, _ := relationshipRepository.(relationship.MatchResetter)
 	observationResetter, _ := observationCoordinator.(observation.MatchResetter)
 	demoResetter = demoStateResetter{traces: demoResetter, relationships: relationshipResetter, observations: observationResetter}
@@ -286,7 +339,7 @@ func main() {
 	mux.HandleFunc("/health", hub.HandleHealth)
 	mux.HandleFunc("/ready", handleReadiness(cfg, matchStore, llmClient, asrClient, ttsClient))
 	mux.HandleFunc("/api/sessions/", handleSessionAPI(sessionManager, cfg))
-	mux.HandleFunc("/api/me/", handlePrivacyAPI(sessionManager, cfg, privacyService))
+	mux.HandleFunc("/api/me/", handlePrivacyAPI(sessionManager, cfg, privacyService, memoryControlService))
 	mux.HandleFunc("/api/matches/catalog", handleMatchCatalog(matchStore, cfg))
 	mux.HandleFunc("/api/matches/", handleMatchAPIWithRuntime(matchStore, traceReader, demoResetter, cfg, llmClient, sourceManager, directorDrafts, interactionLedger, operatorWrites))
 	fs := http.StripPrefix("/live2d-assets/", http.FileServer(http.Dir("../client/assets/live2d")))
@@ -448,6 +501,11 @@ func main() {
 						})
 						if ev.FactStatus == matchstate.FactStatusRevoked {
 							writer.SendJSON(matchFactRetractedMessage(ev))
+							if userID := identity.Get(); userID != "" {
+								if err := companionAgent.ObserveEpisodeFactChange(connectionCtx, userID, ev, time.Now().UTC()); err != nil {
+									log.Printf("match episode revocation update error: %v", err)
+								}
+							}
 						}
 						continue
 					}
@@ -979,6 +1037,10 @@ func main() {
 					updateCancel()
 					if err != nil && !errors.Is(err, context.Canceled) {
 						log.Printf("voice playback trace update error: %v", err)
+					}
+				case "memory_control":
+					if closeConnection := handleMemoryControlMessage(connectionCtx, writer, identity, cfg, memoryControlService, req); closeConnection {
+						return
 					}
 				case "reply_displayed":
 					traceID := strings.TrimSpace(str(req, "traceId"))
