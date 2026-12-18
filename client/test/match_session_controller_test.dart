@@ -217,6 +217,49 @@ void main() {
     );
   });
 
+  test('propagates clamped presentation voice speed to audio playback', () {
+    final controller = MatchSessionController();
+    const presentation = CompanionPresentation(
+      expression: 'excited',
+      motion: 'cheer',
+      voiceStyle: 'excited',
+      voiceEnergy: 0.8,
+      voiceSpeed: 1.3,
+      hold: Duration(seconds: 2),
+      returnMode: 'decay_to_focus',
+      state: 'reaction',
+    );
+    expect(
+      controller.receiveReply(
+        text: '进球了！',
+        detail: '',
+        source: 'match_reaction',
+        eventId: 'goal-speed',
+        deliveryKey: 'goal-speed:1:confirmed',
+        traceId: 'trace-speed',
+        presentation: presentation,
+      ),
+      isTrue,
+    );
+    controller.takeCommands();
+    controller.queueAudioMetadata(
+      const PendingAudio(
+        mime: 'audio/mpeg',
+        traceId: 'trace-speed',
+        eventId: 'goal-speed',
+        deliveryKey: 'goal-speed:1:confirmed',
+      ),
+      source: 'match_reaction',
+    );
+    controller.consumeAudio(Uint8List.fromList([1]),
+        soundEnabled: true, continuousEnabled: true);
+    final play = controller
+        .takeCommands()
+        .whereType<PlayAudioCommand>()
+        .single;
+    expect(play.speed, 1.1);
+  });
+
   test('retracting an active match reaction stops media and clears it', () {
     final controller = MatchSessionController();
     const presentation = CompanionPresentation(

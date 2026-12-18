@@ -186,6 +186,36 @@
       "caseIds": [
         "regression.memory-user-control"
       ]
+    },
+    {
+      "id": "character.affect-transition",
+      "domain": "character",
+      "title": "比赛进程中的情绪惯性、衰减与可观测 transition（进球→VAR→取消）",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": [
+        "regression.character-affect-transition"
+      ]
+    },
+    {
+      "id": "character.stage-consistency",
+      "domain": "character",
+      "title": "关系阶段表达、分歧保留立场、修复收敛与调侃权限一致",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": [
+        "regression.character-stage-consistency"
+      ]
+    },
+    {
+      "id": "presentation.embodiment-consistency",
+      "domain": "presentation",
+      "title": "情绪与事实状态驱动的表现状态机、动作词表、语音与恢复模式一致",
+      "priority": "P1",
+      "requiredForRelease": true,
+      "caseIds": [
+        "regression.presentation-embodiment"
+      ]
     }
   ]
 }

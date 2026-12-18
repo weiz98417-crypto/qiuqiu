@@ -46,14 +46,14 @@ func recordActions(state *MatchCompanionState, signalID string, actions []Commun
 	}
 }
 
-func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]CommunicationAct, []string) {
+func applyPolicyWithAffect(state *StateBundle, signal Signal, now time.Time) ([]CommunicationAct, []string, *AffectTransition) {
 	if signal.Kind == SignalDeliveryResult && signal.Delivery != nil {
 		state.Match.PlaybackState = signal.Delivery.State
 		if signal.Delivery.Purpose == "first_meeting" && signal.Delivery.State == "text_delivered" {
 			deliveredAt := now
 			state.Relationship.GreetingDeliveredAt = &deliveredAt
 		}
-		return nil, []string{"delivery_result_recorded"}
+		return nil, []string{"delivery_result_recorded"}, nil
 	}
 	if signal.Kind == SignalPreferencesUpdated {
 		action, target := "", ""
@@ -63,9 +63,10 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		}
 		effective, reason := nextTalkativeness(state.Relationship.Preferences.Talkativeness, action, target)
 		state.Relationship.Preferences.Talkativeness = effective
-		return nil, []string{reason}
+		return nil, []string{reason}, nil
 	}
 	if signal.Kind == SignalSessionOpened {
+		transition := updateAffectSessionOpened(&state.Match.Affect, now)
 		if state.Relationship.FirstMetAt == nil {
 			firstMetAt := now
 			state.Relationship.FirstMetAt = &firstMetAt
@@ -75,21 +76,21 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		}
 		state.Relationship.Evidence.SharedMatches[signal.MatchID] = now
 		if state.Relationship.Stage == StageFirstMeeting || state.Relationship.Stage == "" {
-			return []CommunicationAct{ActAcknowledge}, []string{"first_meeting_observed"}
+			return []CommunicationAct{ActAcknowledge}, []string{"first_meeting_observed"}, transition
 		}
-		return nil, []string{"shared_match_recorded"}
+		return nil, []string{"shared_match_recorded"}, transition
 	}
 	if signal.Kind == SignalMatchEvent && signal.Match != nil {
 		if signal.Match.EpisodeOnly {
-			return nil, []string{"match_episode_fact_update"}
+			return nil, []string{"match_episode_fact_update"}, nil
 		}
-		updateAffect(&state.Match.Affect, *signal.Match, now)
+		transition := updateAffect(&state.Match.Affect, *signal.Match, now)
 		if !signal.Match.OutputAllowed {
-			return []CommunicationAct{ActSilence}, []string{"match_event_observed_output_disabled"}
+			return []CommunicationAct{ActSilence}, []string{"match_event_observed_output_disabled"}, transition
 		}
 		talkativeness := NormalizeTalkativeness(state.Relationship.Preferences.Talkativeness)
 		if talkativeness == TalkativenessQuiet && !signal.Match.Critical && !signal.Match.Manual {
-			return []CommunicationAct{ActSilence}, []string{"talkativeness_quiet"}
+			return []CommunicationAct{ActSilence}, []string{"talkativeness_quiet"}, transition
 		}
 		if state.Match.Initiative.Mode == "" {
 			state.Match.Initiative.Mode = "natural"
@@ -109,7 +110,7 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 			if talkativeness == TalkativenessActive {
 				reasons = append(reasons, "talkativeness_active_cooldown")
 			}
-			return []CommunicationAct{ActSilence}, reasons
+			return []CommunicationAct{ActSilence}, reasons, transition
 		}
 		if signal.Match.Critical {
 			observedAt := now
@@ -122,18 +123,24 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		if talkativeness == TalkativenessActive {
 			reasons = append(reasons, "talkativeness_active_cooldown")
 		}
-		return []CommunicationAct{ActReact}, reasons
+		return []CommunicationAct{ActReact}, reasons, transition
 	}
 	if signal.Kind != SignalUserTurn || signal.User == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	text := strings.TrimSpace(signal.User.Text)
 	cues := mergeUserCues(signal.User.Cues, inferUserCues(text))
 	applyUserCues(&state.Relationship, cues, signal.ID, now)
+	repairFeedback, hasRepairFeedback := interactionFeedback(text, cues)
+	profanityBoundary := isProfanityBoundary(text)
+	explicitWorkBoundary := isExplicitWorkBoundary(text)
+	personalInsult := containsPersonalInsult(text)
+	unverifiedFact := signal.Grounding.FactMode == FactModeUnverified
+	transition := updateAffectUserTurn(&state.Match.Affect, cues, signal.Grounding.Intent, hasRepairFeedback, profanityBoundary, explicitWorkBoundary, personalInsult, unverifiedFact, now)
 	if strings.Contains(text, "多说点") && isTacticalQuestion(text) {
 		state.Relationship.Preferences.AnalysisAppetite = "detailed"
 	}
-	if isProfanityBoundary(text) {
+	if profanityBoundary {
 		state.Relationship.Preferences.ProfanityEnabled = false
 		if !hasBoundary(state.Relationship.Boundaries, "profanity", "disabled") {
 			state.Relationship.Boundaries = append(state.Relationship.Boundaries, UserBoundary{
@@ -144,19 +151,20 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 				CreatedAt:      now,
 			})
 		}
-		return []CommunicationAct{ActAcknowledge}, []string{"profanity_boundary_recorded"}
+		return []CommunicationAct{ActAcknowledge}, []string{"profanity_boundary_recorded"}, transition
 	}
 	if hasCue(cues, CueNeedsSilence) {
-		return []CommunicationAct{ActSilence}, []string{"user_requested_quiet"}
+		return []CommunicationAct{ActSilence}, []string{"user_requested_quiet"}, transition
 	}
-	if repair, ok := interactionFeedback(text, cues); ok {
+	if hasRepairFeedback {
+		repair := repairFeedback
 		repair.TriggerSignalID = signal.ID
 		repair.StartedAt = now
 		repair.LastObservedAt = now
 		state.Relationship.Repair = repair
-		return []CommunicationAct{ActRepair}, []string{"interaction_feedback_started_repair"}
+		return []CommunicationAct{ActRepair}, []string{"interaction_feedback_started_repair"}, transition
 	}
-	if isExplicitWorkBoundary(text) {
+	if explicitWorkBoundary {
 		if !hasBoundary(state.Relationship.Boundaries, "work_details", "do_not_ask") {
 			state.Relationship.Boundaries = append(state.Relationship.Boundaries, UserBoundary{
 				Scope:          "work_details",
@@ -166,7 +174,7 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 				CreatedAt:      now,
 			})
 		}
-		return []CommunicationAct{ActAcknowledge}, []string{"explicit_boundary_recorded"}
+		return []CommunicationAct{ActAcknowledge}, []string{"explicit_boundary_recorded"}, transition
 	}
 	if state.Relationship.Repair.Active {
 		state.Relationship.Repair.LastObservedAt = now
@@ -174,48 +182,49 @@ func applyPolicy(state *StateBundle, signal Signal, now time.Time) ([]Communicat
 		if state.Relationship.Repair.SuccessfulTurns >= 3 {
 			state.Relationship.Evidence.CompletedRepairs++
 			state.Relationship.Repair = RepairState{}
-			return []CommunicationAct{ActAcknowledge}, []string{"repair_completed_after_follow_through"}
+			return []CommunicationAct{ActAcknowledge}, []string{"repair_completed_after_follow_through"}, transition
 		}
-		return []CommunicationAct{ActAcknowledge}, []string{"repair_follow_through"}
+		return []CommunicationAct{ActAcknowledge}, []string{"repair_follow_through"}, transition
 	}
 	if hasCue(cues, CueSharedMomentRecalled) {
-		if stageAtLeast(state.Relationship.Stage, StageWatchBuddy) && firstAllowedBanterScope(state.Relationship.Banter) != "" {
-			return []CommunicationAct{ActRecall, ActTease}, []string{"shared_moment_recalled_with_permission"}
+		if stageAtLeast(state.Relationship.Stage, StageWatchBuddy) && firstAllowedBanterScope(state.Relationship.Banter) != "" && state.Match.Affect.Tension < 0.8 {
+			return []CommunicationAct{ActRecall, ActTease}, []string{"shared_moment_recalled_with_permission"}, transition
 		}
-		return []CommunicationAct{ActRecall}, []string{"shared_moment_recalled"}
+		return []CommunicationAct{ActRecall}, []string{"shared_moment_recalled"}, transition
 	}
 	if hasCue(cues, CueOpenThreadReady) {
-		return []CommunicationAct{ActRecall, ActOpinion}, []string{"open_thread_ready_for_recall"}
+		return []CommunicationAct{ActRecall, ActOpinion}, []string{"open_thread_ready_for_recall"}, transition
 	}
-	if signal.Grounding.FactMode == FactModeUnverified {
-		return []CommunicationAct{ActReact, ActDisagree}, []string{"unverified_fact_requires_reserve"}
+	if unverifiedFact {
+		return []CommunicationAct{ActReact, ActDisagree}, []string{"unverified_fact_requires_reserve"}, transition
 	}
 	if hasCue(cues, CueOpinionConflict) {
-		return []CommunicationAct{ActDisagree, ActOpinion}, []string{"stable_opinion_disagreement"}
+		return []CommunicationAct{ActDisagree, ActOpinion}, []string{"stable_opinion_disagreement"}, transition
 	}
-	if containsPersonalInsult(text) {
-		return []CommunicationAct{ActDisagree, ActOpinion}, []string{"personal_insult_rejected"}
+	if personalInsult {
+		return []CommunicationAct{ActDisagree, ActOpinion}, []string{"personal_insult_rejected"}, transition
 	}
 	if signal.Grounding.Intent == "emotion_reaction" {
-		return []CommunicationAct{ActReact}, []string{"user_emotion_reaction"}
+		return []CommunicationAct{ActReact}, []string{"user_emotion_reaction"}, transition
 	}
 	if isTacticalQuestion(text) {
-		return []CommunicationAct{ActAnalyze}, []string{"explicit_analysis_request"}
+		return []CommunicationAct{ActAnalyze}, []string{"explicit_analysis_request"}, transition
 	}
-	if hasCue(cues, CueBanterAllowed) && stageAtLeast(state.Relationship.Stage, StageFamiliar) {
+	if hasCue(cues, CueBanterAllowed) && stageAtLeast(state.Relationship.Stage, StageFamiliar) && state.Match.Affect.Tension < 0.8 {
 		if signal.Grounding.FactMode == FactModeDeterministic {
-			return []CommunicationAct{ActTease, ActDisagree}, []string{"playful_fact_correction_with_permission"}
+			return []CommunicationAct{ActTease, ActDisagree}, []string{"playful_fact_correction_with_permission"}, transition
 		}
-		return []CommunicationAct{ActTease}, []string{"banter_invited_with_permission"}
+		return []CommunicationAct{ActTease}, []string{"banter_invited_with_permission"}, transition
 	}
 	if hasCue(cues, CueStablePreference) && stageAtLeast(state.Relationship.Stage, StageFamiliar) &&
-		state.Match.Affect.Arousal < 0.7 && !hasRecentAction(state.Match.RecentActions, ActAsk, 4) {
-		return []CommunicationAct{ActAcknowledge, ActAsk}, []string{"stable_preference_worth_following_up"}
+		state.Match.Affect.Arousal < 0.7 && state.Match.Affect.Tension < 0.7 &&
+		state.Match.Affect.Engagement >= 0.3 && !hasRecentAction(state.Match.RecentActions, ActAsk, 4) {
+		return []CommunicationAct{ActAcknowledge, ActAsk}, []string{"stable_preference_worth_following_up"}, transition
 	}
 	if signal.Grounding.Intent == "personal_share" {
-		return []CommunicationAct{ActReact}, []string{"user_personal_share"}
+		return []CommunicationAct{ActReact}, []string{"user_personal_share"}, transition
 	}
-	return []CommunicationAct{ActAcknowledge}, []string{"default_acknowledgement"}
+	return []CommunicationAct{ActAcknowledge}, []string{"default_acknowledgement"}, transition
 }
 
 func inferUserCues(text string) []UserCue {
@@ -421,6 +430,10 @@ func contentPolicyFor(signal Signal, actions []CommunicationAct, relationshipSta
 		AnalysisDepth:      relationshipState.Preferences.AnalysisAppetite,
 		ProfanityLevel:     "none",
 		Addressing:         relationshipState.Preferences.PreferredName,
+		Tone:               deriveContentTone(signal, actions, relationshipState, matchState),
+		Stance:             deriveContentStance(signal, actions),
+		HedgeLevel:         deriveHedgeLevel(signal, matchState),
+
 		RecentPhraseHashes: append(append([]uint64(nil), matchState.RecentPhraseHashes...), signal.Grounding.RecentPhraseHashes...),
 	}
 	if hasAction(actions, ActRepair) {
@@ -448,7 +461,67 @@ func contentPolicyFor(signal Signal, actions []CommunicationAct, relationshipSta
 			policy.ProfanityLevel = "mild_non_directed"
 		}
 	}
+	highTension := matchState.Affect.Tension >= 0.7
+	lowEngagement := matchState.Affect.Engagement < 0.3
+	if highTension || lowEngagement {
+		if policy.MaxSentences > 2 {
+			policy.MaxSentences = 2
+		}
+		limit := 56
+		if hasAction(actions, ActAnalyze) {
+			limit = 120
+		}
+		if policy.MaxCharacters == 0 || policy.MaxCharacters > limit {
+			policy.MaxCharacters = limit
+		}
+		policy.QuestionAllowed = false
+	}
 	return policy
+}
+
+func deriveContentTone(signal Signal, actions []CommunicationAct, relationshipState RelationshipState, matchState MatchCompanionState) string {
+	if relationshipState.Repair.Active || hasAction(actions, ActRepair) {
+		return "low_key"
+	}
+	if matchState.Affect.Tension >= 0.7 || matchState.Affect.Engagement < 0.3 {
+		return "reserved"
+	}
+	if signal.Grounding.FactMode == FactModeUnverified || hasAction(actions, ActDisagree) {
+		return "reserved"
+	}
+	if hasAction(actions, ActTease) {
+		return "playful"
+	}
+	if relationshipState.Stage == StageFirstMeeting || relationshipState.Stage == "" {
+		return "polite"
+	}
+	return "relaxed"
+}
+
+func deriveContentStance(signal Signal, actions []CommunicationAct) string {
+	if hasAction(actions, ActDisagree) {
+		if signal.Grounding.FactMode == FactModeDeterministic {
+			return "correct"
+		}
+		return "reserve"
+	}
+	if signal.Grounding.FactMode == FactModeUnverified {
+		return "reserve"
+	}
+	return "independent"
+}
+
+func deriveHedgeLevel(signal Signal, matchState MatchCompanionState) string {
+	if signal.Grounding.FactMode == FactModeUnverified {
+		return "strong"
+	}
+	if matchState.Affect.Confidence < 0.2 {
+		return "strong"
+	}
+	if matchState.Affect.Confidence < 0.35 {
+		return "mild"
+	}
+	return "none"
 }
 
 func forbiddenTopics(boundaries []UserBoundary) []string {

@@ -125,7 +125,24 @@ func (v *realizedValidator) ValidateSentence(sentence string) error {
 			return ruleFailure("forbidden_language", "realized reply contains forbidden language")
 		}
 	}
+	if policy.Stance == "reserve" {
+		for _, phrase := range sycophanticReservePhrases {
+			if strings.Contains(sentence, phrase) {
+				return ruleFailure("forbidden_sycophancy", "realized reply capitulated during reserve stance")
+			}
+		}
+	}
 	return nil
+}
+
+var sycophanticReservePhrases = []string{
+	"你说得对",
+	"你说得有道理",
+	"你说什么都对",
+	"完全同意",
+	"我完全同意",
+	"听你的",
+	"你说了算",
 }
 
 // ValidateCumulative evaluates rules that depend on all released text so far.

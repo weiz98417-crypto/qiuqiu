@@ -130,15 +130,11 @@ func scheduleLookupAcknowledgement(scope ScheduleScope) string {
 }
 
 func scheduleLookupPresentation() relationship.PresentationPlan {
-	return relationship.PresentationPlan{
-		Expression:  "focus",
-		Motion:      "speak",
-		VoiceStyle:  "calm",
-		VoiceEnergy: 0.55,
-		VoiceSpeed:  1,
-		HoldMS:      1400,
-		ReturnMode:  "watching",
-	}
+	return relationship.PresentationFor(relationship.PresentationInput{
+		Purpose: "schedule_lookup",
+		Actions: []relationship.CommunicationAct{relationship.ActAcknowledge},
+		Signal:  relationship.Signal{Kind: relationship.SignalUserTurn, User: &relationship.UserSignal{Text: "在吗"}},
+	})
 }
 
 func isScheduleQuestion(text string) bool {

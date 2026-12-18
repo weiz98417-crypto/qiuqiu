@@ -39,8 +39,11 @@ class AudioPlayerService {
     Uint8List audio, {
     required String mime,
     String? traceId,
+    double speed = 1.0,
   }) async {
     if (_muted || _disposed || audio.isEmpty) return;
+    // Native/streaming playback explicitly degrades voiceSpeed to 1.0 to avoid
+    // pitch shifts; only the web full-audio path applies pitch-preserving rate.
     await pause(notify: false);
     try {
       await _initialize();

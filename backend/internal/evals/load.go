@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"qiuqiu/internal/relationship"
 )
 
 var caseIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*\.[a-z0-9-]+$`)
@@ -91,8 +93,19 @@ func (evalCase Case) Validate() error {
 		if step.Revoke != "" && !eventKeys[step.Revoke] {
 			return fmt.Errorf("event %q revokes unknown prior key %q", step.Key, step.Revoke)
 		}
-		if !step.ExpectError && step.Revoke == "" && step.Corrects == "" && strings.TrimSpace(step.Event.EventType) == "" {
+		if step.Cancel != "" && !eventKeys[step.Cancel] {
+			return fmt.Errorf("event %q cancels unknown prior key %q", step.Key, step.Cancel)
+		}
+		if !step.ExpectError && step.Revoke == "" && step.Corrects == "" && step.Cancel == "" && strings.TrimSpace(step.Event.EventType) == "" {
 			return fmt.Errorf("event %q eventType is required", step.Key)
+		}
+	}
+	if evalCase.Stage != nil {
+		for index, step := range evalCase.Stage.Steps {
+			kind := strings.TrimSpace(step.Kind)
+			if kind != string(relationship.SignalSessionOpened) && kind != string(relationship.SignalUserTurn) {
+				return fmt.Errorf("stage step %d kind must be session_opened or user_turn", index)
+			}
 		}
 	}
 	if evalCase.Preferences != nil {

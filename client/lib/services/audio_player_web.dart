@@ -28,11 +28,14 @@ class AudioPlayerService {
     Uint8List audio, {
     required String mime,
     String? traceId,
+    double speed = 1.0,
   }) async {
     if (_muted || _disposed || audio.isEmpty) return;
     await pause(notify: false);
     _ensureBridge();
     _currentTraceId = traceId;
+    final safeSpeed =
+        (speed.isFinite ? speed : 1.0).clamp(0.9, 1.1).toDouble();
     _eventPoll ??= Timer.periodic(
       const Duration(milliseconds: 50),
       (_) => _readPlaybackEvent(),
@@ -69,6 +72,13 @@ class AudioPlayerService {
           window.__qAudio.src = '';
         }
         var player = new Audio(${jsonEncode(source)});
+        var playbackRate = ${jsonEncode(safeSpeed)};
+        player.preservesPitch = true;
+        player.mozPreservesPitch = true;
+        player.webkitPreservesPitch = true;
+        if (playbackRate && Math.abs(playbackRate - 1) > 0.001) {
+          player.playbackRate = playbackRate;
+        }
         var terminal = false;
         var blockedReported = false;
         function finish(state, message) {

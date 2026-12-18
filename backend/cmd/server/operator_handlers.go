@@ -153,13 +153,15 @@ func runObservationExpiry(ctx context.Context, coordinator observation.Coordinat
 
 func loadRealizerPromptBundle() *promptbundle.Bundle {
 	fallback := map[string]string{"realizer_system": companion.DefaultRealizerSystemPrompt}
-	for _, path := range []string{filepath.Join("prompts", "v1.0"), filepath.Join("..", "prompts", "v1.0")} {
-		bundle, err := promptbundle.Load(path, fallback)
-		if err == nil {
-			return bundle
+	for _, version := range []string{"v1.1", "v1.0"} {
+		for _, root := range []string{"prompts", filepath.Join("..", "prompts"), filepath.Join("..", "..", "prompts")} {
+			if bundle, err := promptbundle.Load(filepath.Join(root, version), nil); err == nil {
+				return bundle
+			}
 		}
 	}
-	return nil
+	bundle, _ := promptbundle.Load(filepath.Join("prompts", "v1.1"), fallback)
+	return bundle
 }
 
 func configuredSpeechSynthesizer(cfg *config.Config) speechSynthesizer {

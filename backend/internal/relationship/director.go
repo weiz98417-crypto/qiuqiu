@@ -110,7 +110,12 @@ func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 				refreshedDecision.RefreshCount = 1
 				refreshedDecision.ReasonCodes = append(refreshedDecision.ReasonCodes, "critical_fact_refreshed")
 				refreshedDecision.Speech = speechFor(signal, decision.Actions, state.Relationship, state.Match)
-				refreshedDecision.Presentation = presentationFor(state.Match.Affect, signal, decision.Actions)
+				refreshedDecision.Presentation = PresentationFor(PresentationInput{
+					Affect: state.Match.Affect, Stage: state.Relationship.Stage, RepairActive: state.Relationship.Repair.Active,
+					BanterApproved: firstAllowedBanterScope(state.Relationship.Banter) != "",
+					Actions:        decision.Actions, Signal: signal,
+				})
+				refreshedDecision.AffectTransition = nil
 			}
 			refreshed, found, refreshErr := d.repository.RefreshDecision(ctx, signal.UserID, signal.MatchID, signal.ID, refreshedDecision)
 			if refreshErr != nil {
@@ -136,7 +141,7 @@ func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 		if updatedAt.IsZero() {
 			updatedAt = time.Now().UTC()
 		}
-		actions, reasons := applyPolicy(&state, signal, updatedAt)
+		actions, reasons, affectTransition := applyPolicyWithAffect(&state, signal, updatedAt)
 		reasons = append(reasons, applyRelationshipMemory(&state, signal, updatedAt, d.episodeTTL)...)
 		decisionID := "decision:" + signal.UserID + ":" + signal.MatchID + ":" + signal.ID
 		selectedMemories, recallTrace := d.recallMemories(ctx, &state, signal, actions, updatedAt, decisionID, 0)
@@ -167,11 +172,16 @@ func (d *Director) Apply(ctx context.Context, signal Signal) (Decision, error) {
 				Talkativeness:       NormalizeTalkativeness(state.Relationship.Preferences.Talkativeness),
 				AnalysisAppetite:    state.Relationship.Preferences.AnalysisAppetite,
 			},
-			Presentation:  presentationFor(state.Match.Affect, signal, actions),
+			Presentation: PresentationFor(PresentationInput{
+				Affect: state.Match.Affect, Stage: state.Relationship.Stage, RepairActive: state.Relationship.Repair.Active,
+				BanterApproved: firstAllowedBanterScope(state.Relationship.Banter) != "",
+				Actions:        actions, Signal: signal,
+			}),
 			Speech:        speechFor(signal, actions, state.Relationship, state.Match),
-			Memories:      selectedMemories,
-			MemoryRecall:  recallTrace,
-			PlaybackState: state.Match.PlaybackState,
+			Memories:         selectedMemories,
+			MemoryRecall:     recallTrace,
+			AffectTransition: affectTransition,
+			PlaybackState:    state.Match.PlaybackState,
 			ReasonCodes:   append([]string{"relationship_decision"}, reasons...),
 			CreatedAt:     updatedAt,
 		}

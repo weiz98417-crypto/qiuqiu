@@ -18,10 +18,18 @@ class CompanionPresentation {
     'low': 'sad',
     'tense': 'nervous',
     'deflated': 'sad',
+    'focused': 'focus',
   };
   static const _allowedMotions = {
     'hello',
     'cheer',
+    'celebrate',
+    'miss',
+    'complain',
+    'analysis',
+    'tense',
+    'agree',
+    'wave',
     'idle',
     'listen',
     'focus',
@@ -29,9 +37,20 @@ class CompanionPresentation {
     'think',
   };
   static const _motionAliases = {
-    'hold': 'focus',
+    'hold': 'tense',
     'settle': 'idle',
-    'slump': 'idle',
+    'slump': 'miss',
+  };
+  static const _allowedStates = {
+    'baseline',
+    'attention',
+    'reaction',
+    'waiting',
+    'dialogue',
+    'repair',
+    'quiet',
+    'closing',
+    'greeting',
   };
   static const _allowedVoiceStyles = {
     'natural',
@@ -56,6 +75,7 @@ class CompanionPresentation {
   final double voiceSpeed;
   final Duration hold;
   final String returnMode;
+  final String state;
 
   const CompanionPresentation({
     required this.expression,
@@ -65,9 +85,14 @@ class CompanionPresentation {
     required this.voiceSpeed,
     required this.hold,
     required this.returnMode,
+    this.state = '',
   });
 
-  CompanionPresentation copyWith({String? returnMode, double? voiceSpeed}) {
+  CompanionPresentation copyWith({
+    String? returnMode,
+    double? voiceSpeed,
+    String? state,
+  }) {
     return CompanionPresentation(
       expression: expression,
       motion: motion,
@@ -76,6 +101,7 @@ class CompanionPresentation {
       voiceSpeed: voiceSpeed ?? this.voiceSpeed,
       hold: hold,
       returnMode: returnMode ?? this.returnMode,
+      state: state ?? this.state,
     );
   }
 
@@ -83,6 +109,11 @@ class CompanionPresentation {
     final raw = value?.trim() ?? '';
     final normalized = _expressionAliases[raw] ?? raw;
     return _allowedExpressions.contains(normalized) ? normalized : null;
+  }
+
+  static double normalizeVoiceSpeed(double? value) {
+    if (value == null || value.isNaN || value.isInfinite) return 1;
+    return value.clamp(0.9, 1.1).toDouble();
   }
 
   static CompanionPresentation? fromReplyData(Map<String, dynamic>? data) {
@@ -103,14 +134,24 @@ class CompanionPresentation {
       return null;
     }
     final holdMs = (presentation['holdMs'] as num?)?.toInt() ?? 1800;
+    final rawState = presentation['state'] as String? ?? '';
+    if (rawState.trim().isNotEmpty && !_allowedStates.contains(rawState.trim())) {
+      return null;
+    }
+    final state = rawState.trim();
     return CompanionPresentation(
       expression: expression,
       motion: motion,
       voiceStyle: voiceStyle,
-      voiceEnergy: (presentation['voiceEnergy'] as num?)?.toDouble() ?? 0.5,
-      voiceSpeed: (presentation['voiceSpeed'] as num?)?.toDouble() ?? 1,
+      voiceEnergy: ((presentation['voiceEnergy'] as num?)?.toDouble() ?? 0.5)
+          .clamp(0.0, 1.0)
+          .toDouble(),
+      voiceSpeed: normalizeVoiceSpeed(
+        (presentation['voiceSpeed'] as num?)?.toDouble(),
+      ),
       hold: Duration(milliseconds: holdMs.clamp(0, 10000)),
       returnMode: returnMode,
+      state: state,
     );
   }
 }

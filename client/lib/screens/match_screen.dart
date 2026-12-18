@@ -1172,15 +1172,17 @@ class _MatchScreenState extends State<MatchScreen> {
     const motions = {
       'idle': 'idle',
       'listening': 'listen',
-      'focus': 'focus',
-      'thinking': 'think',
+      'focus': 'tense',
+      'thinking': 'analysis',
       'excited': 'cheer',
       'happy': 'cheer',
-      'surprised': 'think',
-      'nervous': 'listen',
-      'confused': 'think',
-      'tease': 'idle',
+      'surprised': 'tense',
+      'nervous': 'tense',
+      'confused': 'analysis',
+      'tease': 'agree',
       'chat': 'speak',
+      'sad': 'miss',
+      'angry': 'complain',
     };
     return motions[expression] ?? 'idle';
   }
@@ -1211,11 +1213,12 @@ class _MatchScreenState extends State<MatchScreen> {
             }
           case PauseAudioCommand():
             unawaited(_audio.stopWithFade());
-          case PlayAudioCommand(:final audio, :final metadata):
+          case PlayAudioCommand(:final audio, :final metadata, :final speed):
             unawaited(_audio.playEncoded(
               audio,
               mime: metadata.mime,
               traceId: metadata.traceId,
+              speed: speed,
             ));
           case StartVadCommand():
             unawaited(_vad.startListening(VADMode.freeTalk));
@@ -1250,8 +1253,11 @@ class _MatchScreenState extends State<MatchScreen> {
       'goal': 'cheer',
       'match_start': 'hello',
       'penalty': 'cheer',
-      'red_card': 'think',
-      'yellow_card': 'think',
+      'red_card': 'complain',
+      'yellow_card': 'tense',
+      'var_check': 'tense',
+      'substitution': 'idle',
+      'shot': 'tense',
       'match_end': 'idle',
     };
     return motions[event] ?? 'idle';

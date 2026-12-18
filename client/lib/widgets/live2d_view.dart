@@ -472,7 +472,13 @@ function setExpression(name) {
 
 function playMotion(name) {
     if (!model) return;
-    var map = {hello:['hello',0],cheer:['celebrate',0],idle:['idle',0],listen:['listen',0],focus:['listen',1],speak:['speak',0],think:['think',0]};
+    var map = {
+        hello:['hello',0], cheer:['idle',1], celebrate:['celebrate',0], miss:['miss',0],
+        complain:['complain',0], analysis:['analysis',0], tense:['tense',0],
+        agree:['agree',0], wave:['wave',0], idle:['idle',0], listen:['listen',0],
+        focus:['tense',0], speak:['speak',0], think:['think',0],
+        hold:['tense',0], settle:['idle',0], slump:['miss',0]
+    };
     var m = map[name];
     if (m) try { model.motion(m[0], m[1], 3); } catch(e) {}
 }

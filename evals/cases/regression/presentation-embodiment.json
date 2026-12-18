@@ -1,0 +1,232 @@
+{
+  "version": "2026-12",
+  "id": "regression.presentation-embodiment",
+  "suite": "regression",
+  "domain": "presentation",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["presentation", "live2d", "affect", "embodiment"],
+  "summary": "进球→VAR 等待→取消进球→终场与静默/修复/分析/调侃回合的 PresentationPlan 状态、表情、动作、语音与恢复模式保持一致。",
+  "config": {
+    "homeTeam": "西班牙",
+    "awayTeam": "德国"
+  },
+  "stage": {
+    "userId": "pres-fan",
+    "steps": [
+      {"kind": "session_opened", "matchId": "eval-presentation-embodiment-1"},
+      {"kind": "user_turn", "matchId": "eval-presentation-embodiment-1", "text": "我喜欢快攻", "cues": [{"kind": "stable_preference"}]},
+      {"kind": "session_opened", "matchId": "eval-presentation-embodiment-2"},
+      {"kind": "user_turn", "matchId": "eval-presentation-embodiment-2", "text": "接着上次", "cues": [{"kind": "continued_thread"}]},
+      {"kind": "session_opened", "matchId": "eval-presentation-embodiment-3"},
+      {"kind": "user_turn", "matchId": "eval-presentation-embodiment-3", "text": "继续", "cues": [
+        {"kind": "accepted_judgment"},
+        {"kind": "accepted_initiative"},
+        {"kind": "banter_allowed", "scope": "prediction"}
+      ]}
+    ]
+  },
+  "events": [
+    {
+      "key": "goal",
+      "event": {
+        "eventType": "goal",
+        "period": "first_half",
+        "clock": "20:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "playerName": "佩德里",
+        "score": {"home": 1, "away": 0},
+        "intensity": 5,
+        "description": "佩德里禁区内破门。",
+        "proactiveText": "进了！佩德里这脚太关键了。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 1,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "pres-fan",
+        "mustMention": ["佩德里"],
+        "reason": "relationship_match_reaction",
+        "presentation": {
+          "state": "reaction",
+          "expression": "excited",
+          "motion": "cheer",
+          "voiceStyle": "excited",
+          "minVoiceSpeed": 0.9,
+          "maxVoiceSpeed": 1.1,
+          "holdMs": 2600,
+          "returnMode": "decay_to_focus"
+        }
+      }
+    },
+    {
+      "key": "var",
+      "event": {
+        "eventType": "var_check",
+        "period": "first_half",
+        "clock": "21:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "score": {"home": 1, "away": 0},
+        "intensity": 4,
+        "description": "VAR 在检查进球。",
+        "proactiveText": "先别急，VAR 在检查这球。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 2,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "pres-fan",
+        "mustMention": ["VAR"],
+        "reason": "relationship_match_reaction",
+        "presentation": {
+          "state": "waiting",
+          "expression": "tense",
+          "motion": "tense",
+          "voiceStyle": "tense",
+          "holdMs": 2400,
+          "returnMode": "decay_to_focus"
+        }
+      }
+    },
+    {
+      "key": "cancel",
+      "cancel": "goal",
+      "event": {
+        "eventType": "goal_cancelled",
+        "period": "first_half",
+        "clock": "22:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "score": {"home": 0, "away": 0},
+        "intensity": 5,
+        "description": "VAR 取消进球。",
+        "proactiveText": "这球被吹了，还是 0-0。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 3,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "pres-fan",
+        "mustMention": ["0-0"],
+        "reason": "relationship_match_reaction",
+        "presentation": {
+          "state": "reaction",
+          "expression": "deflated",
+          "motion": "settle",
+          "voiceStyle": "low_disappointed",
+          "holdMs": 2800,
+          "returnMode": "decay_to_focus"
+        }
+      }
+    },
+    {
+      "key": "match-end",
+      "event": {
+        "eventType": "match_end",
+        "period": "fulltime",
+        "clock": "90:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "score": {"home": 0, "away": 0},
+        "intensity": 3,
+        "description": "全场结束。",
+        "proactiveText": "全场结束，0-0。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 4,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "pres-fan",
+        "mustMention": ["0-0"],
+        "reason": "relationship_match_reaction",
+        "presentation": {
+          "state": "closing",
+          "expression": "focus",
+          "motion": "idle",
+          "voiceStyle": "calm",
+          "maxVoiceSpeed": 0.97,
+          "holdMs": 2400,
+          "returnMode": "decay_to_idle"
+        }
+      }
+    }
+  ],
+  "turns": [
+    {
+      "id": "analyze-presentation",
+      "userId": "pres-fan",
+      "matchId": "eval-presentation-embodiment-4",
+      "text": "他们为什么右路一直被打穿？",
+      "expect": {
+        "presentation": {
+          "state": "dialogue",
+          "expression": "thinking",
+          "motion": "analysis",
+          "voiceStyle": "calm",
+          "holdMs": 1800,
+          "returnMode": "decay_to_focus"
+        }
+      }
+    },
+    {
+      "id": "tease-presentation",
+      "userId": "pres-fan",
+      "matchId": "eval-presentation-embodiment-4",
+      "text": "是不是又毒奶了？",
+      "expect": {
+        "presentation": {
+          "state": "dialogue",
+          "expression": "tease",
+          "motion": "agree",
+          "voiceStyle": "warm",
+          "holdMs": 1800,
+          "returnMode": "decay_to_focus"
+        }
+      }
+    },
+    {
+      "id": "quiet-presentation",
+      "userId": "pres-fan",
+      "matchId": "eval-presentation-embodiment-4",
+      "text": "先别说话，缓会儿",
+      "expect": {
+        "presentation": {
+          "state": "quiet",
+          "expression": "low",
+          "motion": "idle",
+          "voiceStyle": "quiet",
+          "maxVoiceSpeed": 0.95,
+          "holdMs": 3200,
+          "returnMode": "decay_to_focus"
+        }
+      }
+    },
+    {
+      "id": "repair-presentation",
+      "userId": "pres-fan",
+      "matchId": "eval-presentation-embodiment-4",
+      "text": "你又开始讲大道理了",
+      "expect": {
+        "presentation": {
+          "state": "repair",
+          "expression": "low",
+          "motion": "idle",
+          "voiceStyle": "soft",
+          "maxVoiceSpeed": 0.95,
+          "holdMs": 2800,
+          "returnMode": "decay_to_focus"
+        }
+      }
+    }
+  ],
+  "final": {
+    "minimumTraces": 8
+  }
+}

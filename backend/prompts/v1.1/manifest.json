@@ -1,0 +1,15 @@
+{
+  "bundleId": "qiuqiu-prompts",
+  "version": "v1.1",
+  "status": "published",
+  "locale": "zh-CN",
+  "files": [
+    {
+      "name": "realizer_system",
+      "role": "system",
+      "file": "realizer_system.txt",
+      "sha256": "028f4ac2734216a7008507fb9727aaa4afdb36ffe33bb9554ea4c69336a515dc",
+      "tokens": 1049
+    }
+  ]
+}

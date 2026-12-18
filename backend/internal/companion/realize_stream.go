@@ -172,7 +172,7 @@ func (a *Agent) finishStreamingFailure(
 		if trace != nil {
 			if failure.validation {
 				trace.Reason = "realize_fallback_policy"
-				trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "deterministic", "fallback": "policy"}})
+				trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "deterministic", "fallback": "policy", "rule": failure.rule}})
 			} else {
 				trace.Reason = "realize_fallback_error"
 				trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "deterministic", "fallback": "realizer_error"}})

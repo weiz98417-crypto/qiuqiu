@@ -35,6 +35,8 @@ The offline runner uses deterministic graders for product-critical behavior:
 - **talkativeness**: quiet/normal/active preference assertions (`talkativeness`, `talkativenessChanged`, quiet silent / critical still speaking).
 - **streaming**: deterministic streaming-voice contract fixtures (`voiceStreaming.scenario`: `ordered` / `tts_fallback` / `interrupted`) asserting segment order, 20ms lipsync timelines, text fallback without audio frames, and cancel/interrupt behavior.
 - **memory**: relationship recall assertions on `trace.memoryRecall`/`decision.memories`: `recalledMemoryKinds`, `forbidMemoryKinds`, `memoryRecallDegraded` (no embedding configured => vector branch degraded while lexical recall still works), `memoryRecallSuppressed` (fact/anchored/silent turns), and `recalledMemoryMustMention` / `recalledMemoryMustNotMention` for `match_episode` summary content and revocations. Turns may override `matchId` to exercise cross-match recall. The optional `memoryControl` fixture runs list/delete/clear/confirm/cross-user/privacy-lock steps against the same relationship repository.
+- **character**: `turn.expect.affect` / `proactive.affect` assertions on `decision.presentation.affect` bounds (`min*/max*` for valence/arousal/tension/confidence/engagement), `requireTransition` / `transitionTrigger` on `decision.affectTransition`, and content policy assertions (`tone`, `stance`, `hedgeLevel`, `maxCharacters`, `maxSentences`, `questionAllowed`). The optional `stage` fixture applies `session_opened` / `user_turn` signals with explicit cues to prepare relationship stages before events/turns.
+- **presentation**: `turn.expect.presentation` / `proactive.presentation` assertions on `decision.presentation`: `state` (`baseline/attention/reaction/waiting/dialogue/repair/quiet/closing/greeting`), `expression`, `motion`, `voiceStyle`, `min/maxVoiceSpeed`, `holdMs`, `returnMode`. Event steps support `cancel` (create a `goal_cancelled` fact referencing a prior goal key) alongside `corrects` and `revoke`.
 
 LLM judges are deliberately not the authority for match facts. When ReplyRealizer is enabled, deterministic fact routes still bypass it; later subjective judges for warmth and concision must be calibrated against human annotations before they can affect release decisions.
 
@@ -73,6 +75,11 @@ node --test scripts/evals/redact.test.mjs scripts/evals/breeze-smoke.test.mjs
   - `memory.user-control` → `regression.memory-user-control`（列表、跨用户拒绝、单条删除后不召回、清空需确认、清空无残留、隐私删除锁）。
   - PostgreSQL 集成子集同时覆盖 `internal/memoryindex` 与 `internal/memorycontrol`（派生索引重建/降级与脱敏审计持久化），隐私集成测试覆盖导出/删除对 `relationship_memory_index`、`relationship_memories` 与 `memory_recall` 元数据的处理。
   - Browser e2e 覆盖导播台脱敏 `memoryRecall` / 记忆控制审计只读展示，以及 Flutter Web 设置页「球球记住的事」的列表、单条删除确认/取消与清空全部走查（使用 fake `/api/me/memories` 响应，不暴露内部 ID/Trace/向量）。
+- Wave 3 character/presentation checkpoints (mapped in `evals/catalog.json`):
+  - `character.affect-transition` → `regression.character-affect-transition`（进球→VAR 未决→取消进球的情绪惯性/衰减、`affectTransition` 触发类别与未决事实情绪更新）。
+  - `character.stage-consistency` → `regression.character-stage-consistency`（跨比赛阶段发展、watch_buddy 放松语气、分歧/个人羞辱 `Stance=reserve`、修复期 `low_key` 收敛与完成后恢复 playful 调侃）。
+  - `presentation.embodiment-consistency` → `regression.presentation-embodiment`（进球→VAR 等待→取消→终场以及静默/修复/分析/调侃回合的 `state/expression/motion/voiceStyle/voiceSpeed/holdMs/returnMode` 一致性）。
+  - Go 测试同时覆盖情绪事件/用户 cue 增量表、阻尼/截断、EpisodeOnly 幂等、内容策略 `Tone/Stance/HedgeLevel` 与高紧张收敛、prompt v1.1 加载/回退、反谄媚 `forbidden_sycophancy` 校验、表现状态机优先级与扩展动作白名单；Dart 测试覆盖展示词表/别名、`voiceSpeed` 夹紧与 `PlayAudioCommand` 传播、陈旧恢复定时器；Browser e2e 覆盖导播台「情绪与策略」脱敏只读展示与 HTML demo 客户端新动作组/别名路由。
 - Docker-level restart e2e (`scripts/evals/docker-restart-e2e.mjs`) remains a manual/nightly capability.
 
 ## Real-Provider Opt-In and Budget Guard

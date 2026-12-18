@@ -63,12 +63,12 @@ func (a *Agent) realizeReply(ctx context.Context, req AgentBoundaryRequest, inte
 	allowedSource := strings.Join(compactAnchors(req.Text, reliable, strings.Join(anchors, " ")), " ")
 	if err := validateRealizedText(realized.Text, allowedSource, decision); err != nil {
 		trace.Reason = "realize_fallback_policy"
-		trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "deterministic", "fallback": "policy"}})
+		trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "deterministic", "fallback": "policy", "rule": ruleID(err)}})
 		return reliable
 	}
 	if err := validateRealizedConversationTurn(req.Text, intent, realized.Text); err != nil {
 		trace.Reason = "realize_fallback_policy"
-		trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "deterministic", "fallback": "policy"}})
+		trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: "response.emit_companion_reply", Args: map[string]string{"mode": "deterministic", "fallback": "policy", "rule": ruleID(err)}})
 		return reliable
 	}
 	trace.Reason = "relationship_plan_realized"

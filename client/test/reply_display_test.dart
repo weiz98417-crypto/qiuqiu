@@ -87,4 +87,98 @@ void main() {
       ('idle', 'idle'),
     );
   });
+
+  test('accepts expanded Live2D motion groups and parses state', () {
+    final presentation = CompanionPresentation.fromReplyData({
+      'presentation': {
+        'state': 'waiting',
+        'expression': 'tense',
+        'motion': 'tense',
+        'voiceStyle': 'tense',
+        'voiceSpeed': 0.92,
+        'holdMs': 2400,
+        'returnMode': 'decay_to_focus',
+      },
+    });
+    expect(presentation, isNotNull);
+    expect(presentation!.state, 'waiting');
+    expect(presentation.expression, 'nervous');
+    expect(presentation.motion, 'tense');
+    expect(presentation.voiceStyle, 'tense');
+
+    for (final motion in ['analysis', 'agree', 'miss', 'celebrate', 'complain', 'wave']) {
+      expect(
+        CompanionPresentation.fromReplyData({
+          'presentation': {'expression': 'thinking', 'motion': motion, 'voiceStyle': 'calm', 'returnMode': 'decay_to_focus'},
+        }),
+        isNotNull,
+        reason: motion,
+      );
+    }
+    expect(
+      CompanionPresentation.fromReplyData({
+        'presentation': {
+          'state': 'unknown-state',
+          'expression': 'tease',
+          'motion': 'agree',
+          'voiceStyle': 'warm',
+          'returnMode': 'decay_to_focus',
+        },
+      }),
+      isNull,
+    );
+    expect(
+      CompanionPresentation.fromReplyData({
+        'presentation': {
+          'expression': 'deflated',
+          'motion': 'slump',
+          'voiceStyle': 'soft',
+          'returnMode': 'decay_to_focus',
+        },
+      })?.motion,
+      'miss',
+    );
+    expect(
+      CompanionPresentation.fromReplyData({
+        'presentation': {
+          'expression': 'nervous',
+          'motion': 'hold',
+          'voiceStyle': 'tense',
+          'returnMode': 'decay_to_focus',
+        },
+      })?.motion,
+      'tense',
+    );
+  });
+
+  test('clamps voice speed into the safe range', () {
+    expect(CompanionPresentation.normalizeVoiceSpeed(1.3), 1.1);
+    expect(CompanionPresentation.normalizeVoiceSpeed(0.5), 0.9);
+    expect(CompanionPresentation.normalizeVoiceSpeed(1.0), 1.0);
+    expect(CompanionPresentation.normalizeVoiceSpeed(double.nan), 1.0);
+    final presentation = CompanionPresentation.fromReplyData({
+      'presentation': {
+        'expression': 'excited',
+        'motion': 'cheer',
+        'voiceStyle': 'excited',
+        'voiceSpeed': 1.3,
+        'returnMode': 'decay_to_focus',
+      },
+    });
+    expect(presentation?.voiceSpeed, 1.1);
+  });
+
+  test('rejects unknown expanded motions', () {
+    expect(
+      CompanionPresentation.fromReplyData({
+        'presentation': {
+          'expression': 'chat',
+          'motion': 'javascript:alert',
+          'voiceStyle': 'natural',
+          'returnMode': 'decay_to_focus',
+        },
+      }),
+      isNull,
+    );
+  });
 }

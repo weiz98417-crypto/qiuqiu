@@ -53,7 +53,7 @@ func TestStablePreferenceAllowsOneValuableQuestionPerFiveTurns(t *testing.T) {
 		Grounding:  GroundedContent{Intent: "smalltalk"},
 	}
 
-	actions, _ := applyPolicy(&state, signal, now)
+	actions, _, _ := applyPolicyWithAffect(&state, signal, now)
 	if !hasAction(actions, ActAsk) {
 		t.Fatalf("actions = %v, want valuable ask", actions)
 	}
@@ -64,7 +64,7 @@ func TestStablePreferenceAllowsOneValuableQuestionPerFiveTurns(t *testing.T) {
 	recordActions(&state.Match, signal.ID, actions, now)
 
 	signal.ID = "preference-2"
-	actions, _ = applyPolicy(&state, signal, now.Add(time.Minute))
+	actions, _, _ = applyPolicyWithAffect(&state, signal, now.Add(time.Minute))
 	if hasAction(actions, ActAsk) {
 		t.Fatalf("actions = %v, ask should be cooling down", actions)
 	}
@@ -79,7 +79,7 @@ func TestProfanityFeedbackDisablesFutureProfanity(t *testing.T) {
 		},
 		Match: MatchCompanionState{Affect: AffectState{Arousal: 1}},
 	}
-	actions, reasons := applyPolicy(&state, Signal{
+	actions, reasons, _ := applyPolicyWithAffect(&state, Signal{
 		ID:         "profanity-boundary-1",
 		Kind:       SignalUserTurn,
 		OccurredAt: now,
@@ -98,5 +98,37 @@ func TestProfanityFeedbackDisablesFutureProfanity(t *testing.T) {
 	policy := contentPolicyFor(Signal{}, actions, state.Relationship, state.Match)
 	if policy.ProfanityLevel != "none" {
 		t.Fatalf("profanity level = %q after opt-out", policy.ProfanityLevel)
+	}
+}
+
+func TestContentPolicyDerivesStageToneAndLowConfidenceHedge(t *testing.T) {
+	first := contentPolicyFor(Signal{}, []CommunicationAct{ActAcknowledge}, RelationshipState{Stage: StageFirstMeeting}, MatchCompanionState{Affect: AffectState{Tension: 0.1, Confidence: 0.6, Engagement: 0.5}})
+	if first.Tone != "polite" || first.Stance != "independent" || first.HedgeLevel != "none" {
+		t.Fatalf("first meeting policy = %+v", first)
+	}
+
+	relaxed := contentPolicyFor(Signal{}, []CommunicationAct{ActAcknowledge}, RelationshipState{Stage: StageFamiliar}, MatchCompanionState{Affect: AffectState{Tension: 0.2, Confidence: 0.6, Engagement: 0.5}})
+	if relaxed.Tone != "relaxed" {
+		t.Fatalf("familiar policy tone = %q, want relaxed", relaxed.Tone)
+	}
+
+	lowConfidence := contentPolicyFor(Signal{}, []CommunicationAct{ActAcknowledge}, RelationshipState{Stage: StageFamiliar}, MatchCompanionState{Affect: AffectState{Tension: 0.2, Confidence: 0.1, Engagement: 0.5}})
+	if lowConfidence.HedgeLevel != "strong" {
+		t.Fatalf("low confidence hedge = %q, want strong", lowConfidence.HedgeLevel)
+	}
+	mild := contentPolicyFor(Signal{}, []CommunicationAct{ActAcknowledge}, RelationshipState{Stage: StageFamiliar}, MatchCompanionState{Affect: AffectState{Tension: 0.2, Confidence: 0.25, Engagement: 0.5}})
+	if mild.HedgeLevel != "mild" {
+		t.Fatalf("mild confidence hedge = %q, want mild", mild.HedgeLevel)
+	}
+
+	lowEngagement := contentPolicyFor(Signal{}, []CommunicationAct{ActAcknowledge}, RelationshipState{Stage: StageFamiliar}, MatchCompanionState{Affect: AffectState{Tension: 0.2, Confidence: 0.6, Engagement: 0.1}})
+	if lowEngagement.Tone != "reserved" || lowEngagement.MaxCharacters > 56 {
+		t.Fatalf("low engagement policy = %+v, want reserved and capped", lowEngagement)
+	}
+
+	banter := map[string]Permission{"prediction": {Status: "allowed", EvidenceCount: 1}}
+	highTensionTease := contentPolicyFor(Signal{}, []CommunicationAct{ActTease}, RelationshipState{Stage: StageWatchBuddy, Banter: banter}, MatchCompanionState{Affect: AffectState{Tension: 0.75, Confidence: 0.6, Engagement: 0.5}})
+	if highTensionTease.Tone != "reserved" {
+		t.Fatalf("high tension tease tone = %q, want reserved", highTensionTease.Tone)
 	}
 }

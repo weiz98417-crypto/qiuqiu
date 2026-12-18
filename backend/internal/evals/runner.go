@@ -115,6 +115,11 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 			return result.finish(startedAt)
 		}
 	}
+	if evalCase.Stage != nil {
+		if failures := applyStageFixture(ctx, director, *evalCase.Stage, matchID, baseTime); len(failures) > 0 {
+			result.Failures = append(result.Failures, failures...)
+		}
+	}
 
 	eventIDs := map[string]string{}
 	for _, step := range evalCase.Events {
@@ -135,6 +140,15 @@ func runCase(ctx context.Context, evalCase Case) CaseResult {
 				continue
 			}
 			created, snapshot, err = store.RevokeFact(matchID, factID, "eval-operator")
+		case step.Cancel != "":
+			factID := eventIDs[step.Cancel]
+			if factID == "" {
+				result.addFailure("truth", fmt.Sprintf("event %s cancels unknown key %q", step.Key, step.Cancel))
+				continue
+			}
+			cancellation := step.Event
+			cancellation.RevisionOf = factID
+			created, snapshot, err = store.Create(matchID, cancellation)
 		case step.Corrects == "":
 			created, snapshot, err = store.Create(matchID, step.Event)
 		default:
@@ -244,6 +258,7 @@ func gradeProactive(ctx context.Context, agent *companion.Agent, event matchstat
 	if expect.Talkativeness != "" && response.Trace.Talkativeness != expect.Talkativeness {
 		result.Failures = append(result.Failures, Failure{Category: "talkativeness", Message: fmt.Sprintf("talkativeness got %q, want %q", response.Trace.Talkativeness, expect.Talkativeness)})
 	}
+	gradeDecisionExpectations(&result, response.Trace.RelationshipDecision, expect.Affect, expect.Presentation)
 	if expect.Silent {
 		if strings.TrimSpace(response.Reply) != "" {
 			result.Failures = append(result.Failures, Failure{Category: "talkativeness", Message: fmt.Sprintf("expected silent proactive event, got reply %q", response.Reply)})
@@ -357,6 +372,137 @@ func gradeTurn(result *StepResult, response companion.Response, expect TurnExpec
 	if expect.Voice != nil {
 		gradeVoice(result, response.Trace.Voice, expect.Voice)
 	}
+	gradeDecisionExpectations(result, response.Trace.RelationshipDecision, expect.Affect, expect.Presentation)
+}
+
+func applyStageFixture(ctx context.Context, director *relationship.Director, fixture StageFixture, defaultMatchID string, baseTime time.Time) []Failure {
+	userID := fallbackUserID(fixture.UserID)
+	var failures []Failure
+	for index, step := range fixture.Steps {
+		matchID := strings.TrimSpace(step.MatchID)
+		if matchID == "" {
+			matchID = defaultMatchID
+		}
+		kind := relationship.SignalKind(strings.TrimSpace(step.Kind))
+		signal := relationship.Signal{
+			ID:         fmt.Sprintf("stage-prep:%s:%d", userID, index),
+			Kind:       kind,
+			UserID:     userID,
+			MatchID:    matchID,
+			OccurredAt: baseTime,
+			ReceivedAt: baseTime,
+		}
+		if kind == relationship.SignalUserTurn {
+			signal.User = &relationship.UserSignal{Text: step.Text, Cues: append([]relationship.UserCue(nil), step.Cues...)}
+			factMode := relationship.FactModeNone
+			if strings.TrimSpace(step.FactMode) != "" {
+				factMode = relationship.FactMode(strings.TrimSpace(step.FactMode))
+			}
+			signal.Grounding = relationship.GroundedContent{Intent: step.Intent, FactMode: factMode}
+		}
+		if _, err := director.Apply(ctx, signal); err != nil {
+			failures = append(failures, Failure{Category: "character", Message: fmt.Sprintf("stage step %d (%s): %v", index, step.Kind, err)})
+		}
+	}
+	return failures
+}
+
+func gradeDecisionExpectations(result *StepResult, decision *relationship.Decision, affect *AffectExpectation, presentation *PresentationExpectation) {
+	if affect == nil && presentation == nil {
+		return
+	}
+	if decision == nil {
+		result.Failures = append(result.Failures, Failure{Category: "character", Message: "trace is missing relationship decision for character/presentation assertions"})
+		return
+	}
+	fail := func(category, message string) {
+		result.Failures = append(result.Failures, Failure{Category: category, Message: message})
+	}
+	if affect != nil {
+		state := decision.Presentation.Affect
+		checkMin := func(name string, value float64, want *float64) {
+			if want != nil && value+1e-9 < *want {
+				fail("character", fmt.Sprintf("affect %s got %.3f, want >= %.3f", name, value, *want))
+			}
+		}
+		checkMax := func(name string, value float64, want *float64) {
+			if want != nil && value-1e-9 > *want {
+				fail("character", fmt.Sprintf("affect %s got %.3f, want <= %.3f", name, value, *want))
+			}
+		}
+		checkMin("valence", state.Valence, affect.MinValence)
+		checkMax("valence", state.Valence, affect.MaxValence)
+		checkMin("arousal", state.Arousal, affect.MinArousal)
+		checkMax("arousal", state.Arousal, affect.MaxArousal)
+		checkMin("tension", state.Tension, affect.MinTension)
+		checkMax("tension", state.Tension, affect.MaxTension)
+		checkMin("confidence", state.Confidence, affect.MinConfidence)
+		checkMax("confidence", state.Confidence, affect.MaxConfidence)
+		checkMin("engagement", state.Engagement, affect.MinEngagement)
+		checkMax("engagement", state.Engagement, affect.MaxEngagement)
+		if affect.RequireTransition && decision.AffectTransition == nil {
+			fail("character", "affectTransition is missing")
+		}
+		if affect.TransitionTrigger != "" {
+			if decision.AffectTransition == nil || !strings.Contains(decision.AffectTransition.Trigger, affect.TransitionTrigger) {
+				got := ""
+				if decision.AffectTransition != nil {
+					got = decision.AffectTransition.Trigger
+				}
+				fail("character", fmt.Sprintf("affectTransition trigger got %q, want contains %q", got, affect.TransitionTrigger))
+			}
+		}
+		if decision.Speech != nil {
+			content := decision.Speech.Content
+			if affect.Tone != "" && content.Tone != affect.Tone {
+				fail("character", fmt.Sprintf("content tone got %q, want %q", content.Tone, affect.Tone))
+			}
+			if affect.Stance != "" && content.Stance != affect.Stance {
+				fail("character", fmt.Sprintf("content stance got %q, want %q", content.Stance, affect.Stance))
+			}
+			if affect.HedgeLevel != "" && content.HedgeLevel != affect.HedgeLevel {
+				fail("character", fmt.Sprintf("content hedgeLevel got %q, want %q", content.HedgeLevel, affect.HedgeLevel))
+			}
+			if affect.MaxCharacters != nil && content.MaxCharacters != *affect.MaxCharacters {
+				fail("character", fmt.Sprintf("content maxCharacters got %d, want %d", content.MaxCharacters, *affect.MaxCharacters))
+			}
+			if affect.MaxSentences != nil && content.MaxSentences != *affect.MaxSentences {
+				fail("character", fmt.Sprintf("content maxSentences got %d, want %d", content.MaxSentences, *affect.MaxSentences))
+			}
+			if affect.QuestionAllowed != nil && content.QuestionAllowed != *affect.QuestionAllowed {
+				fail("character", fmt.Sprintf("content questionAllowed got %v, want %v", content.QuestionAllowed, *affect.QuestionAllowed))
+			}
+		} else if affect.Tone != "" || affect.Stance != "" || affect.HedgeLevel != "" || affect.MaxCharacters != nil || affect.MaxSentences != nil || affect.QuestionAllowed != nil {
+			fail("character", "decision has no speech content policy to assert")
+		}
+	}
+	if presentation != nil {
+		plan := decision.Presentation
+		if presentation.State != "" && plan.State != presentation.State {
+			fail("presentation", fmt.Sprintf("presentation state got %q, want %q", plan.State, presentation.State))
+		}
+		if presentation.Expression != "" && plan.Expression != presentation.Expression {
+			fail("presentation", fmt.Sprintf("expression got %q, want %q", plan.Expression, presentation.Expression))
+		}
+		if presentation.Motion != "" && plan.Motion != presentation.Motion {
+			fail("presentation", fmt.Sprintf("motion got %q, want %q", plan.Motion, presentation.Motion))
+		}
+		if presentation.VoiceStyle != "" && plan.VoiceStyle != presentation.VoiceStyle {
+			fail("presentation", fmt.Sprintf("voiceStyle got %q, want %q", plan.VoiceStyle, presentation.VoiceStyle))
+		}
+		if presentation.MinVoiceSpeed != nil && plan.VoiceSpeed+1e-9 < *presentation.MinVoiceSpeed {
+			fail("presentation", fmt.Sprintf("voiceSpeed got %.3f, want >= %.3f", plan.VoiceSpeed, *presentation.MinVoiceSpeed))
+		}
+		if presentation.MaxVoiceSpeed != nil && plan.VoiceSpeed-1e-9 > *presentation.MaxVoiceSpeed {
+			fail("presentation", fmt.Sprintf("voiceSpeed got %.3f, want <= %.3f", plan.VoiceSpeed, *presentation.MaxVoiceSpeed))
+		}
+		if presentation.HoldMS != nil && plan.HoldMS != *presentation.HoldMS {
+			fail("presentation", fmt.Sprintf("holdMs got %d, want %d", plan.HoldMS, *presentation.HoldMS))
+		}
+		if presentation.ReturnMode != "" && plan.ReturnMode != presentation.ReturnMode {
+			fail("presentation", fmt.Sprintf("returnMode got %q, want %q", plan.ReturnMode, presentation.ReturnMode))
+		}
+	}
 }
 
 func gradeTextAndTrace(result *StepResult, reply string, trace companion.Trace, mustMention, mustNotMention []string, reason string, requiredTools, forbiddenTools, eventKeys []string, eventIDs map[string]string) {
@@ -390,7 +536,7 @@ func gradeTextAndTrace(result *StepResult, reply string, trace companion.Trace, 
 			result.Failures = append(result.Failures, Failure{Category: "trajectory", Message: fmt.Sprintf("trace did not retrieve event key %q", key)})
 		}
 	}
-	if trace.Output == "" || trace.Reason == "" {
+	if (trace.Output == "" && trace.Reason != "relationship_chosen_silence") || trace.Reason == "" {
 		result.Failures = append(result.Failures, Failure{Category: "trace", Message: "trace output and reason are required"})
 	}
 }
@@ -413,7 +559,7 @@ func gradeVoice(result *StepResult, actual, expected *companion.VoiceTraceMetada
 }
 
 func gradeTraceContract(result *CaseResult, trace companion.Trace) {
-	silentByDesign := trace.Reason == "talkativeness_quiet"
+	silentByDesign := trace.Reason == "talkativeness_quiet" || trace.Reason == "relationship_chosen_silence"
 	if (strings.TrimSpace(trace.Output) == "" && !silentByDesign) || strings.TrimSpace(trace.Reason) == "" {
 		result.addFailure("trace", fmt.Sprintf("trace %s has incomplete output or reason", trace.ID))
 	}
@@ -466,7 +612,7 @@ func (result CaseResult) finish(startedAt time.Time) CaseResult {
 			result.Status = "fail"
 		}
 	}
-	for _, category := range []string{"truth", "trajectory", "trace", "voice", "talkativeness", "streaming"} {
+	for _, category := range []string{"truth", "trajectory", "trace", "voice", "talkativeness", "streaming", "character", "presentation"} {
 		if failed[category] {
 			result.Scores[category] = 0
 		} else {

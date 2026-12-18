@@ -282,10 +282,11 @@ type Decision struct {
 	Relationship  RelationshipView     `json:"relationship"`
 	Presentation  PresentationPlan     `json:"presentation"`
 	Speech        *SpeechPlan          `json:"speech,omitempty"`
-	Memories      []RelationshipMemory `json:"memories,omitempty"`
-	UsedMemoryIDs []string             `json:"usedMemoryIds,omitempty"`
-	MemoryRecall  *MemoryRecall        `json:"memoryRecall,omitempty"`
-	PlaybackState string               `json:"playbackState,omitempty"`
+	Memories         []RelationshipMemory `json:"memories,omitempty"`
+	UsedMemoryIDs    []string             `json:"usedMemoryIds,omitempty"`
+	MemoryRecall     *MemoryRecall        `json:"memoryRecall,omitempty"`
+	AffectTransition *AffectTransition    `json:"affectTransition,omitempty"`
+	PlaybackState    string               `json:"playbackState,omitempty"`
 	ReasonCodes   []string             `json:"reasonCodes"`
 	CreatedAt     time.Time            `json:"createdAt"`
 }
@@ -405,8 +406,27 @@ type AffectState struct {
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
+type AffectDelta struct {
+	Valence    float64 `json:"valence"`
+	Arousal    float64 `json:"arousal"`
+	Tension    float64 `json:"tension"`
+	Confidence float64 `json:"confidence"`
+	Engagement float64 `json:"engagement"`
+}
+
+type AffectTransition struct {
+	Before    AffectState `json:"before"`
+	After     AffectState `json:"after"`
+	Deltas    AffectDelta `json:"deltas"`
+	Trigger   string      `json:"trigger,omitempty"`
+	Source    string      `json:"source,omitempty"`
+	Decayed   bool        `json:"decayed,omitempty"`
+	ElapsedMS int64       `json:"elapsedMs,omitempty"`
+}
+
 type PresentationPlan struct {
 	Affect      AffectState `json:"affect"`
+	State       string      `json:"state,omitempty"`
 	Expression  string      `json:"expression"`
 	Motion      string      `json:"motion"`
 	VoiceStyle  string      `json:"voiceStyle"`
@@ -434,6 +454,9 @@ type ContentPolicy struct {
 	BanterScope        string   `json:"banterScope,omitempty"`
 	ProfanityLevel     string   `json:"profanityLevel"`
 	Addressing         string   `json:"addressing,omitempty"`
+	Tone               string   `json:"tone,omitempty"`
+	Stance             string   `json:"stance,omitempty"`
+	HedgeLevel         string   `json:"hedgeLevel,omitempty"`
 	RecentPhraseHashes []uint64 `json:"recentPhraseHashes,omitempty"`
 }
 

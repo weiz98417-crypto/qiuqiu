@@ -12,7 +12,9 @@
 - **渐进文本修订** — realizer 流式生成逐句校验，`qiuqiu_reply` 以 `streaming/revision/final/fallback` 修订更新字幕
 - **关系记忆与混合召回** — `taste_evidence/open_thread/shared_moment/match_episode/boundary/procedure` 关系记忆，可配置 OpenAI 兼容 embedding 与词法/向量 RRF 混合召回、阶段节点比赛摘要、可重建派生索引与确定性降级
 - **记忆用户控制** — 设置页「球球记住的事」支持查看、单条删除与清空全部；`/api/me/memories` 与 WebSocket `memory_control` 硬删除内容并写脱敏审计
-- **可观测与评测** — 结构化 JSON 日志与密钥脱敏、轻量 span 追踪（JSONL/OTLP JSON 导出）、`/health` 与 `/ready`、版本化 prompt bundle 与模型调用账本
+- **情绪动力学与人格策略** — 按 `(user_id, match_id)` 维护五维情绪状态，覆盖全部已确认比赛事件与用户显式互动增量（不镜像用户、不推断情绪）；情绪/阶段/修复驱动 `ContentPolicy` 的 `Tone/Stance/HedgeLevel`，并通过 `prompts/v1.1` 人格 prompt、`affect` 上下文块与反谄媚校验进入 realizer
+- **多模态表现一致性** — 统一表现状态机（`baseline/attention/reaction/waiting/dialogue/repair/quiet/closing/greeting`）驱动 `presentation` 的表情、动作、语音风格、保持时间与恢复模式；客户端复用现有 Live2D 动作组并在支持保持音调的整段音频路径消费夹紧后的 `voiceSpeed`（流式/原生显式降级）
+- **可观测与评测** — 结构化 JSON 日志与密钥脱敏、轻量 span 追踪（JSONL/OTLP JSON 导出）、`/health` 与 `/ready`、版本化 prompt bundle（v1.1）与模型调用账本、Trace `affectTransition` 与导播台脱敏情绪/策略展示
 - **多平台客户端** — Flutter 客户端，支持 Android / iOS / Web
 
 ## 技术架构
@@ -169,6 +171,15 @@ flutter run \
 - **WebSocket**：`{"type":"memory_control","action":"list|delete|clear","memoryId":"...","confirm":true}` 返回 `{"type":"memory_control_result","action":...,"ok":true,...}`；`clear` 同样要求 `confirm:true`，鉴权身份来自连接会话/identify，与 REST 共用同一应用服务与错误语义（`not_found` / `invalid_action` / `confirmation_required` / `privacy_deletion_in_progress` / `data_deleted`）。
 - **硬删除与脱敏审计**：单条删除会通过现有 CAS 版本重试从主存移除该记忆，并同步清理对应边界/修复规则、pending 引用、派生记忆状态（如偏好派生条目）与 `relationship_memory_index` 行；清空全部移除当前用户全部关系记忆（含 `match_episode` 与相处规则），但保留关系阶段、话痨/昵称等偏好与比赛事实。审计仅在交互账本写入 `memory_control` 事件（动作、记忆类型、条数、脱敏 ID 哈希与时间，不保留记忆正文/摘要）；导播台「球球日志」的“记忆控制审计”只读展示脱敏记录。删除后召回、隐私导出与后续对话不再使用被删内容。
 - **隐私导出/删除**：`GET /api/me/export` 包含剩余关系记忆（含 `match_episode`）、`relationship_memory_index` 元数据（不含 embedding 向量原文）与 `agent_traces.memory_recall` 摘要，导出时会过滤已删除记忆在历史决策/Trace 中的引用；`DELETE /api/me/data` 同步清理该用户的 `relationship_memory_index`、关系记忆、Trace、交互账本与审计关联。删除进行中或已完成时，记忆控制接口返回既有隐私错误语义（409/410）。
+
+## 情绪动力学、人格策略与多模态表现
+
+- **情绪状态与生命周期**：`AffectState`（愉悦/激活/紧张/确信/投入）继续按 `baseline + (prev-baseline) * exp(-elapsed/decay)` 衰减，再叠加比赛事件增量或用户显式互动增量；比赛事件覆盖已确认的进球、VAR/点球、红黄牌、射门/错失、换人、半场、终场与比分更正等（`EpisodeOnly` 记忆撤销更新不重复计入）；用户回合只按显式 cue/意图/反馈产生小幅 `user_delta`（单次每维上限 ±0.25），不镜像用户强烈情绪、不推断用户情绪。情绪按 `(user_id, match_id)` 单场维护，不跨比赛延续；关系阶段与记忆跨场持久化。事实、用户边界、修复优先级始终高于情绪。
+- **内容策略**：`ContentPolicy` 新增 `Tone`（`polite/relaxed/playful/low_key/reserved`）、`Stance`（`independent/reserve/correct`）、`HedgeLevel`（`none/mild/strong`）；高紧张（`Tension >= 0.7`）或低投入降低句数/字数并关闭追问、抑制 `ActAsk`/`ActTease` 的既有门槛，低确信度增加保留语气；修复与用户边界覆盖熟悉度/情绪。沟通动作主映射与事实路径不变。
+- **Prompt 与 Realizer 上下文**：realizer 新增只列定性描述、不暴露数值/内部术语的 `affect` 非受保护上下文块；`relationship` 块包含可读阶段表达规范、修复与边界摘要；`content_policy` 传入 `Tone/Stance/HedgeLevel`。`backend/prompts/v1.1/` 固化人格宪法中的稳定足球审美、阶段表达、反谄媚与禁止恋爱化/依赖/编造人类经历；加载顺序 v1.1 → v1.0 → 内置 fallback，Trace 继续记录 `promptVersion/promptHash/promptSource`。`Stance=reserve` 时 realizer 校验以 `forbidden_sycophancy` 拒绝“你说得对/完全同意/听你的”等无条件附和短语并回退可靠底稿；不引入主观 LLM judge 门禁。
+- **多模态表现状态机**：服务端 `PresentationFor` 以固定优先级（quiet/repair > waiting 未决事实 > greeting/dialogue > reaction/attention > closing > baseline）推导 `PresentationPlan`（新增可选 `state` 字段），`director`、observation 与 schedule lookup 共用该入口。动作词表复用 Live2D HTML 已有动作组（`tense/analysis/agree/miss/celebrate/complain/wave` 等）并保留 `deflated/settle/low/hold` 等兼容别名；`client/assets/live2d/live2d.html` 为 `focus` 补齐 `motionGroups` 映射。
+- **客户端消费**：Flutter `presentation_state.dart` 扩展白名单与别名、解析可选 `state`，未知/注入值仍拒绝；`holdMs/returnMode` 沿用现有恢复定时器并取消陈旧定时器。`voiceSpeed` 解析后夹紧到 `[0.9, 1.1]`：Web 整段音频播放设置 `playbackRate` + `preservesPitch=true`；原生与 PCM 流式路径显式保持 1.0 不改变音高（Breeze 未提供风格/语速参数，`voiceStyle/voiceEnergy` 仅随 Trace/语义约束使用，不伪造供应商能力）。WS 消息、去重、打断与播放回执语义不变。
+- **Trace、导播台与评测**：`Decision.affectTransition`（before/after/增量/触发类别/是否衰减/耗时）随现有 JSONB 持久化，旧 Trace 缺字段兼容；导播台 Trace 详情增加只读「情绪与策略」摘要（脱敏、不展示用户原话/记忆正文/向量/密钥）。评测新增考点与用例：`character.affect-transition`（进球→VAR→取消）、`character.stage-consistency`（阶段表达/分歧 reserve/修复收敛/调侃权限）、`presentation.embodiment-consistency`（状态机/动作词表/语音与恢复）；eval 支持 `stage` 关系阶段准备夹具、`cancel` 取消进球步骤以及 `affect`/`presentation` 断言。
 
 ## 核心可信链改造方案
 

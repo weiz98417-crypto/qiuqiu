@@ -5,6 +5,7 @@ import (
 
 	"qiuqiu/internal/companion"
 	"qiuqiu/internal/matchstate"
+	"qiuqiu/internal/relationship"
 )
 
 const (
@@ -27,6 +28,7 @@ type Case struct {
 	Preferences    *PreferencesFixture    `json:"preferences,omitempty"`
 	VoiceStreaming *VoiceStreamingFixture `json:"voiceStreaming,omitempty"`
 	MemoryControl  *MemoryControlFixture  `json:"memoryControl,omitempty"`
+	Stage          *StageFixture          `json:"stage,omitempty"`
 	Events         []EventStep            `json:"events,omitempty"`
 	Turns          []TurnStep             `json:"turns,omitempty"`
 	Final          FinalExpectation       `json:"final,omitempty"`
@@ -61,6 +63,52 @@ type VoiceStreamingFixture struct {
 	Reply    string `json:"reply"`
 }
 
+type StageFixture struct {
+	UserID string      `json:"userId"`
+	Steps  []StageStep `json:"steps"`
+}
+
+type StageStep struct {
+	Kind     string              `json:"kind"` // session_opened | user_turn
+	MatchID  string              `json:"matchId,omitempty"`
+	Text     string              `json:"text,omitempty"`
+	Cues     []relationship.UserCue `json:"cues,omitempty"`
+	Intent   string              `json:"intent,omitempty"`
+	FactMode string              `json:"factMode,omitempty"`
+}
+
+type AffectExpectation struct {
+	MinValence        *float64 `json:"minValence,omitempty"`
+	MaxValence        *float64 `json:"maxValence,omitempty"`
+	MinArousal        *float64 `json:"minArousal,omitempty"`
+	MaxArousal        *float64 `json:"maxArousal,omitempty"`
+	MinTension        *float64 `json:"minTension,omitempty"`
+	MaxTension        *float64 `json:"maxTension,omitempty"`
+	MinConfidence     *float64 `json:"minConfidence,omitempty"`
+	MaxConfidence     *float64 `json:"maxConfidence,omitempty"`
+	MinEngagement     *float64 `json:"minEngagement,omitempty"`
+	MaxEngagement     *float64 `json:"maxEngagement,omitempty"`
+	Tone              string   `json:"tone,omitempty"`
+	Stance            string   `json:"stance,omitempty"`
+	HedgeLevel        string   `json:"hedgeLevel,omitempty"`
+	RequireTransition bool     `json:"requireTransition,omitempty"`
+	TransitionTrigger string   `json:"transitionTrigger,omitempty"`
+	MaxCharacters     *int     `json:"maxCharacters,omitempty"`
+	MaxSentences      *int     `json:"maxSentences,omitempty"`
+	QuestionAllowed   *bool    `json:"questionAllowed,omitempty"`
+}
+
+type PresentationExpectation struct {
+	State         string   `json:"state,omitempty"`
+	Expression    string   `json:"expression,omitempty"`
+	Motion        string   `json:"motion,omitempty"`
+	VoiceStyle    string   `json:"voiceStyle,omitempty"`
+	MinVoiceSpeed *float64 `json:"minVoiceSpeed,omitempty"`
+	MaxVoiceSpeed *float64 `json:"maxVoiceSpeed,omitempty"`
+	HoldMS        *int     `json:"holdMs,omitempty"`
+	ReturnMode    string   `json:"returnMode,omitempty"`
+}
+
 func (evalCase Case) EffectiveTrials() int {
 	if evalCase.Trials <= 0 {
 		return 1
@@ -77,6 +125,7 @@ type EventStep struct {
 	Key         string                `json:"key"`
 	Corrects    string                `json:"corrects,omitempty"`
 	Revoke      string                `json:"revoke,omitempty"`
+	Cancel      string                `json:"cancel,omitempty"`
 	ExpectError bool                  `json:"expectError,omitempty"`
 	Event       matchstate.MatchEvent `json:"event"`
 	Proactive   *ProactiveExpectation `json:"proactive,omitempty"`
@@ -93,6 +142,8 @@ type ProactiveExpectation struct {
 	RequiredTools      []string `json:"requiredTools,omitempty"`
 	ForbiddenTools     []string `json:"forbiddenTools,omitempty"`
 	RetrievedEventKeys []string `json:"retrievedEventKeys,omitempty"`
+	Affect             *AffectExpectation       `json:"affect,omitempty"`
+	Presentation       *PresentationExpectation `json:"presentation,omitempty"`
 }
 
 type TurnStep struct {
@@ -126,6 +177,8 @@ type TurnExpectation struct {
 	MemoryRecallSuppressed       *bool    `json:"memoryRecallSuppressed,omitempty"`
 	RecalledMemoryMustMention    []string `json:"recalledMemoryMustMention,omitempty"`
 	RecalledMemoryMustNotMention []string `json:"recalledMemoryMustNotMention,omitempty"`
+	Affect                       *AffectExpectation       `json:"affect,omitempty"`
+	Presentation                 *PresentationExpectation `json:"presentation,omitempty"`
 }
 
 type FinalExpectation struct {

@@ -1092,7 +1092,10 @@ class MatchSessionController extends ChangeNotifier {
         !_seenAudio.remember(metadata.deliveryKey);
     final retracted = source == 'match_reaction' &&
         isRetractedMatchReaction(metadata.eventId, _state.retractedFactIds);
-    _pendingAudio.add(metadata.copyWith(skip: duplicate || retracted));
+    _pendingAudio.add(metadata.copyWith(
+      skip: duplicate || retracted,
+      speed: metadata.speed ?? _state.activePresentation?.voiceSpeed,
+    ));
     _publish(_state.copyWith(pendingAudioCount: _pendingAudio.length));
   }
 
@@ -1122,7 +1125,11 @@ class MatchSessionController extends ChangeNotifier {
       _finishFirstMeetingGreeting(continuousEnabled);
       return;
     }
-    _commands.add(PlayAudioCommand(audioBytes, metadata));
+    final activePresentation = _state.activePresentation;
+    final speed = CompanionPresentation.normalizeVoiceSpeed(
+      metadata.speed ?? activePresentation?.voiceSpeed,
+    );
+    _commands.add(PlayAudioCommand(audioBytes, metadata, speed: speed));
     _publish(_state.copyWith(pendingAudioCount: _pendingAudio.length));
   }
 
@@ -1297,7 +1304,8 @@ class PauseAudioCommand extends MatchSessionCommand {
 class PlayAudioCommand extends MatchSessionCommand {
   final Uint8List audio;
   final PendingAudio metadata;
-  PlayAudioCommand(Uint8List audio, this.metadata)
+  final double speed;
+  PlayAudioCommand(Uint8List audio, this.metadata, {this.speed = 1.0})
       : audio = Uint8List.fromList(audio);
 }
 
@@ -1446,6 +1454,7 @@ class PendingAudio {
   final String? deliveryKey;
   final int? byteLength;
   final bool skip;
+  final double? speed;
 
   const PendingAudio({
     required this.mime,
@@ -1454,15 +1463,17 @@ class PendingAudio {
     this.deliveryKey,
     this.byteLength,
     this.skip = false,
+    this.speed,
   });
 
-  PendingAudio copyWith({bool? skip}) => PendingAudio(
+  PendingAudio copyWith({bool? skip, double? speed}) => PendingAudio(
         mime: mime,
         traceId: traceId,
         eventId: eventId,
         deliveryKey: deliveryKey,
         byteLength: byteLength,
         skip: skip ?? this.skip,
+        speed: speed ?? this.speed,
       );
 }
 

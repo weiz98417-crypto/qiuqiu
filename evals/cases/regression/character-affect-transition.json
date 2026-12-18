@@ -1,0 +1,110 @@
+{
+  "version": "2026-12",
+  "id": "regression.character-affect-transition",
+  "suite": "regression",
+  "domain": "character",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["character", "affect", "transition", "var"],
+  "summary": "进球→VAR 未决→取消进球的情绪惯性、衰减与 transition 触发类别可被断言，且未决事实不跳过情绪更新。",
+  "config": {
+    "homeTeam": "西班牙",
+    "awayTeam": "德国"
+  },
+  "events": [
+    {
+      "key": "goal-1",
+      "event": {
+        "eventType": "goal",
+        "period": "first_half",
+        "clock": "20:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "playerName": "佩德里",
+        "score": {"home": 1, "away": 0},
+        "intensity": 5,
+        "description": "佩德里禁区内破门。",
+        "proactiveText": "进了！佩德里这脚太关键了。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 1,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "character-fan",
+        "mustMention": ["佩德里"],
+        "reason": "relationship_match_reaction",
+        "affect": {
+          "minValence": 0.5,
+          "minArousal": 0.7,
+          "requireTransition": true,
+          "transitionTrigger": "goal"
+        }
+      }
+    },
+    {
+      "key": "var-check",
+      "event": {
+        "eventType": "var_check",
+        "period": "first_half",
+        "clock": "21:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "score": {"home": 1, "away": 0},
+        "intensity": 4,
+        "description": "VAR 在检查进球。",
+        "proactiveText": "先别急，VAR 在检查这球。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 2,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "character-fan",
+        "mustMention": ["VAR"],
+        "reason": "relationship_match_reaction",
+        "affect": {
+          "minTension": 0.5,
+          "maxConfidence": 0.75,
+          "requireTransition": true,
+          "transitionTrigger": "var_check"
+        }
+      }
+    },
+    {
+      "key": "cancel-goal",
+      "cancel": "goal-1",
+      "event": {
+        "eventType": "goal_cancelled",
+        "period": "first_half",
+        "clock": "22:00",
+        "teamId": "home",
+        "teamName": "西班牙",
+        "score": {"home": 0, "away": 0},
+        "intensity": 5,
+        "description": "VAR 取消进球。",
+        "proactiveText": "这球被吹了，还是 0-0。",
+        "visibility": "public",
+        "factStatus": "confirmed",
+        "factRevision": 3,
+        "confirmed": true
+      },
+      "proactive": {
+        "userId": "character-fan",
+        "mustMention": ["0-0"],
+        "reason": "relationship_match_reaction",
+        "affect": {
+          "maxValence": 0.2,
+          "minTension": 0.2,
+          "requireTransition": true,
+          "transitionTrigger": "goal_cancelled"
+        }
+      }
+    }
+  ],
+  "turns": [],
+  "final": {
+    "minimumTraces": 3
+  }
+}

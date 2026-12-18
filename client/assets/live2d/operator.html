@@ -3269,6 +3269,8 @@ function renderTraceDetail(trace) {
   const claim = trace.claim || null;
   const relationshipDecision = trace.relationshipDecision || null;
   const relationshipMemories = relationshipDecision?.memories || [];
+  const affectTransition = relationshipDecision?.affectTransition || null;
+  const contentPolicy = relationshipDecision?.speech?.content || null;
   const memoryRecall = trace.memoryRecall || null;
   const contextSnapshot = trace.contextSnapshot || null;
   const contextBlocks = contextSnapshot?.blocks || [];
@@ -3287,6 +3289,7 @@ function renderTraceDetail(trace) {
     ${voice ? `<div class="trace-field"><span>语音链路</span><div class="mono">${escapeHTML(voice.ttsProvider || '')}${voice.ttsStreaming ? ' / streaming' : ''}${voice.firstChunkLatencyMs ? ' · 首片 ' + Number(voice.firstChunkLatencyMs) + 'ms' : ''}${voice.fallbackReason ? ' · 降级 ' + escapeHTML(voice.fallbackReason) : ''}</div><pre class="trace-json">${escapeHTML(prettyJSON(voice))}</pre></div>` : ''}
     ${claim ? `<div class="trace-field"><span>用户赛况核验</span><pre class="trace-json">${escapeHTML(prettyJSON(claim))}</pre></div>` : ''}
     ${relationshipDecision ? `<div class="trace-field"><span>关系决策</span><div>${escapeHTML(relationshipDecision.relationship?.stage || 'first_meeting')} / ${escapeHTML((relationshipDecision.actions || []).join(' + ') || 'silence')}</div></div>` : ''}
+    ${(affectTransition || contentPolicy) ? `<div class="trace-field"><span>情绪与策略</span>${affectTransition ? `<div class="mono">触发 ${escapeHTML(affectTransition.trigger || '-')}${affectTransition.source ? ' / ' + escapeHTML(affectTransition.source) : ''}${affectTransition.decayed ? ' · 已衰减 ' + Number(affectTransition.elapsedMs || 0) + 'ms' : ''}</div><pre class="trace-json">${escapeHTML(prettyJSON({ before: roundAffectDimensions(affectTransition.before), after: roundAffectDimensions(affectTransition.after), deltas: roundAffectDimensions(affectTransition.deltas) }))}</pre>` : ''}${contentPolicy ? `<div class="mono">语气 ${escapeHTML(contentPolicy.tone || '-')} · 立场 ${escapeHTML(contentPolicy.stance || '-')} · 保留 ${escapeHTML(contentPolicy.hedgeLevel || '-')}</div>` : ''}</div>` : ''}
     ${relationshipMemories.length ? `<div class="trace-field"><span>本轮关系记忆</span><pre class="trace-json">${escapeHTML(prettyJSON(relationshipMemories))}</pre></div>` : ''}
     ${memoryRecall ? `<div class="trace-field"><span>记忆召回</span><div class="mono">${escapeHTML(memoryRecall.strategy || (memoryRecall.enabled ? 'hybrid' : 'legacy_rule'))}${memoryRecall.suppressed ? ' · 已抑制(' + escapeHTML(memoryRecall.suppressReason || '') + ')' : ''} · 候选 ${Number(memoryRecall.considered || 0)} · 选中 ${(memoryRecall.selected || []).length}${memoryRecall.vectorDegraded ? ' · 向量降级' + (memoryRecall.degradedReason ? '[' + escapeHTML(memoryRecall.degradedReason) + ']' : '') : ''}${memoryRecall.lexicalDegraded ? ' · 词法降级' : ''}</div><pre class="trace-json">${escapeHTML(prettyJSON((memoryRecall.candidates || memoryRecall.selected || []).map((item) => ({ memoryId: item.memoryId, kind: item.kind, lexical: item.lexicalScore, vector: item.vectorScore, rrf: item.rrfScore, decay: item.decay, cue: item.cueBoost, final: item.finalScore, selected: item.selected, reason: item.reason, trim: item.trimReason }))))}</pre></div>` : ''}
     <div class="trace-field">
@@ -3333,6 +3336,16 @@ function formatTraceTime(createdAt) {
 }
 function prettyJSON(value) {
   return JSON.stringify(value ?? null, null, 2);
+}
+function roundAffectDimensions(value) {
+  if (!value || typeof value !== 'object') return null;
+  const result = {};
+  ['valence', 'arousal', 'tension', 'confidence', 'engagement'].forEach((key) => {
+    if (value[key] !== undefined && value[key] !== null) {
+      result[key] = Number(Number(value[key]).toFixed(2));
+    }
+  });
+  return result;
 }
 function editCorrection(event) {
   correctingId = event.id || '';

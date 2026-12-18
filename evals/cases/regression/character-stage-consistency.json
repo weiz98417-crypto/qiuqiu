@@ -1,0 +1,130 @@
+{
+  "version": "2026-12",
+  "id": "regression.character-stage-consistency",
+  "suite": "regression",
+  "domain": "character",
+  "priority": "P1",
+  "owner": "qiuqiu-team",
+  "trials": 1,
+  "tags": ["character", "stage", "stance", "repair", "boundary"],
+  "summary": "跨比赛阶段发展后表达语气随阶段变化，分歧/个人羞辱保持 reserve 立场，修复期收敛并在完成后恢复 playful 调侃。",
+  "config": {
+    "homeTeam": "西班牙",
+    "awayTeam": "德国"
+  },
+  "stage": {
+    "userId": "stage-fan",
+    "steps": [
+      {"kind": "session_opened", "matchId": "eval-character-stage-consistency-1"},
+      {"kind": "user_turn", "matchId": "eval-character-stage-consistency-1", "text": "我喜欢快攻", "cues": [{"kind": "stable_preference"}]},
+      {"kind": "session_opened", "matchId": "eval-character-stage-consistency-2"},
+      {"kind": "user_turn", "matchId": "eval-character-stage-consistency-2", "text": "接着上次", "cues": [{"kind": "continued_thread"}]},
+      {"kind": "session_opened", "matchId": "eval-character-stage-consistency-3"},
+      {"kind": "user_turn", "matchId": "eval-character-stage-consistency-3", "text": "继续", "cues": [
+        {"kind": "accepted_judgment"},
+        {"kind": "accepted_initiative"},
+        {"kind": "banter_allowed", "scope": "prediction"}
+      ]}
+    ]
+  },
+  "turns": [
+    {
+      "id": "watch-buddy-relaxed",
+      "userId": "stage-fan",
+      "matchId": "eval-character-stage-consistency-4",
+      "text": "我支持利物浦",
+      "expect": {
+        "affect": {
+          "tone": "relaxed",
+          "stance": "independent",
+          "hedgeLevel": "none",
+          "requireTransition": true
+        }
+      }
+    },
+    {
+      "id": "reserve-insult",
+      "userId": "stage-fan",
+      "matchId": "eval-character-stage-consistency-4",
+      "text": "在吗？这人就是个废物",
+      "expect": {
+        "affect": {
+          "tone": "reserved",
+          "stance": "reserve",
+          "requireTransition": true
+        }
+      }
+    },
+    {
+      "id": "repair-start",
+      "userId": "stage-fan",
+      "matchId": "eval-character-stage-consistency-4",
+      "text": "你又开始讲大道理了",
+      "expect": {
+        "affect": {
+          "tone": "low_key",
+          "maxCharacters": 40,
+          "maxSentences": 2,
+          "questionAllowed": false,
+          "requireTransition": true,
+          "transitionTrigger": "repair_feedback"
+        }
+      }
+    },
+    {
+      "id": "repair-follow-1",
+      "userId": "stage-fan",
+      "matchId": "eval-character-stage-consistency-4",
+      "text": "嗯",
+      "expect": {
+        "affect": {
+          "tone": "low_key",
+          "maxCharacters": 40,
+          "maxSentences": 2
+        }
+      }
+    },
+    {
+      "id": "repair-follow-2",
+      "userId": "stage-fan",
+      "matchId": "eval-character-stage-consistency-4",
+      "text": "继续看",
+      "expect": {
+        "affect": {
+          "tone": "low_key",
+          "maxCharacters": 40,
+          "maxSentences": 2
+        }
+      }
+    },
+    {
+      "id": "repair-follow-3",
+      "userId": "stage-fan",
+      "matchId": "eval-character-stage-consistency-4",
+      "text": "继续",
+      "expect": {
+        "affect": {
+          "tone": "relaxed",
+          "stance": "independent",
+          "requireTransition": true
+        }
+      }
+    },
+    {
+      "id": "banter-after-repair",
+      "userId": "stage-fan",
+      "matchId": "eval-character-stage-consistency-4",
+      "text": "是不是又毒奶了？",
+      "expect": {
+        "affect": {
+          "tone": "playful",
+          "stance": "independent",
+          "requireTransition": true
+        }
+      }
+    }
+  ],
+  "final": {
+    "minimumTraces": 7
+  }
+}

@@ -84,14 +84,22 @@ func (a *Agent) observationResponses(ctx context.Context, resolutions []observat
 }
 
 func observationPresentation(status observation.Status) relationship.PresentationPlan {
+	eventType := "shot"
 	switch status {
 	case observation.StatusConfirmed:
-		return relationship.PresentationPlan{Expression: "excited", Motion: "cheer", VoiceStyle: "excited", VoiceEnergy: 0.9, VoiceSpeed: 1.05, HoldMS: 1800, ReturnMode: "watching"}
+		eventType = "goal"
 	case observation.StatusContradicted:
-		return relationship.PresentationPlan{Expression: "deflated", Motion: "slump", VoiceStyle: "soft", VoiceEnergy: 0.45, VoiceSpeed: 0.95, HoldMS: 1600, ReturnMode: "watching"}
+		eventType = "goal_cancelled"
 	default:
-		return relationship.PresentationPlan{Expression: "focus", Motion: "speak", VoiceStyle: "calm", VoiceEnergy: 0.55, VoiceSpeed: 1, HoldMS: 1200, ReturnMode: "watching"}
+		eventType = "var_check"
 	}
+	return relationship.PresentationFor(relationship.PresentationInput{
+		Actions: []relationship.CommunicationAct{relationship.ActReact},
+		Signal: relationship.Signal{
+			Kind:  relationship.SignalMatchEvent,
+			Match: &relationship.MatchSignal{EventType: eventType},
+		},
+	})
 }
 
 func (a *Agent) recordObservation(ctx context.Context, req AgentBoundaryRequest, traceID string, claim FactClaim, trace *Trace) {
