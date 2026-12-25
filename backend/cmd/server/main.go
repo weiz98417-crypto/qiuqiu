@@ -9,10 +9,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"qiuqiu/internal/ambient"
@@ -38,6 +40,7 @@ import (
 	"qiuqiu/internal/proactive"
 	"qiuqiu/internal/relationship"
 	"qiuqiu/internal/router"
+	"qiuqiu/internal/runtimehealth"
 	"qiuqiu/internal/structured"
 	"qiuqiu/internal/tts"
 	"qiuqiu/internal/ttssupply"
@@ -180,6 +183,9 @@ func (resetter demoStateResetter) Reset(matchID string) error {
 }
 
 func main() {
+	runtimeCtx, runtimeCancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer runtimeCancel()
+	var background sync.WaitGroup
 	_ = godotenv.Load()
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
@@ -194,7 +200,7 @@ func main() {
 	// （无库部署=内存态，重启回 cloud 默认）。
 	ttsClient, ttsLocalProbe, ttsSupplySettings := configuredTTSSupply(cfg)
 	defer ttsLocalProbe.Close()
-	asrClient := asr.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-asr")
+	asrClient := configuredSpeechRecognizer(cfg)
 	directorDrafts := directordraft.NewService(asrClient, directordraft.NewLLMExtractor(structured.NewClient(cfg.MiMoBaseURL, cfg.MiMoAPIKey, cfg.MiMoModel)))
 	// 用户轮次信号去重器（server-residual-polish 1.3：原包级 global，改为
 	// main() 构造后经 watchDeps 显式注入）。
@@ -262,7 +268,7 @@ func main() {
 			)
 		})
 	}
-	outboxCtx, outboxCancel := context.WithCancel(context.Background())
+	outboxCtx, outboxCancel := context.WithCancel(runtimeCtx)
 	defer outboxCancel()
 	outboxRunner, _ := matchStore.(matchstate.OutboxRunner)
 	var privacyStore privacy.Store = privacy.NewMemoryStore()
@@ -279,9 +285,37 @@ func main() {
 		defer privacyStoreCloser()
 	}
 	privacyService := privacy.NewService(privacyStore)
-	cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
+	memobaseAdapter := memory.NewMemobase(memory.MemobaseConfig{
+		BaseURL:      cfg.MemobaseURL,
+		Token:        cfg.MemobaseToken,
+		Timeout:      cfg.MemobaseExtractionTimeout(),
+		FlushTimeout: cfg.MemobaseFlushTimeout(),
+	})
+	if cfg.DeletionRegistryDir != "" {
+		openRegistry := privacy.OpenRegistry
+		if strings.EqualFold(cfg.Environment, "production") {
+			openRegistry = privacy.OpenExistingRegistry
+		}
+		registry, registryErr := openRegistry(cfg.DeletionRegistryDir)
+		if registryErr != nil {
+			log.Fatalf("deletion registry unavailable: %v", registryErr)
+		}
+		privacyService.WithRegistry(registry)
+		_, err = privacyService.RemoteMemoryRequired(memobaseAdapter.Configured())
+		if err != nil {
+			log.Fatalf("remote memory deletion provenance: %v", err)
+		}
+		if err := privacyService.ReconcileRegistry(runtimeCtx); err != nil {
+			log.Fatalf("deletion registry reconcile: %v", err)
+		}
+	}
+	if memorySessions, ok := sessionStore.(*auth.MemoryStore); ok {
+		memorySessions.WithLifecycleGuard(privacyService.Check)
+		privacyService.WithParticipants(privacy.Participant{Name: "sessions", Purge: memorySessions.PurgeUser})
+	}
+	cleanupCtx, cleanupCancel := context.WithCancel(runtimeCtx)
 	defer cleanupCancel()
-	go runPrivacyCleanup(cleanupCtx, privacyService)
+	background.Go(func() { runPrivacyCleanup(cleanupCtx, privacyService) })
 	operatorWrites := operatorwrite.NewMemoryService()
 	if cfg.DatabaseURL != "" {
 		postgresOperatorWrites, err := operatorwrite.OpenPostgresService(context.Background(), cfg.DatabaseURL)
@@ -309,6 +343,7 @@ func main() {
 	}
 	seedDemoOperator(context.Background(), operatorStore, cfg.Environment, log.Printf)
 	authz := newOperatorAuthz(cfg, operatorStore).withJWTSecret(cfg.JWTSecret)
+	hub.WithOperatorAuthenticator(authz.claims)
 	// ADR-0010: the JWT secret is required once any password account exists.
 	// Startup only warns (legacy token-only deployments are valid); the login
 	// route enforces it per request.
@@ -353,7 +388,7 @@ func main() {
 			defer postgresObservationCoordinator.Close()
 			observationCoordinator = postgresObservationCoordinator
 		}
-		go runObservationExpiry(cleanupCtx, observationCoordinator)
+		background.Go(func() { runObservationExpiry(cleanupCtx, observationCoordinator) })
 	}
 	// 气氛旁路（ambient-audio-observation）：AMBIENT_AED_URL 留空即停用；
 	// 事件只作 observation store 的 kind=ambient 旁证（最低权重档），永不作
@@ -383,6 +418,7 @@ func main() {
 	// 提醒簿（openspec/changes/proactive-scheduler，ADR-0015）：有库走
 	// Postgres（migration 045），无库走内存实现（测试/裸跑降级）。
 	var reminderStore proactive.Store = proactive.NewMemoryStore()
+	reminderRecovery := proactive.NewReminderRecoveryBus()
 	if cfg.DatabaseURL != "" {
 		postgresReminders, err := proactive.OpenPostgresStore(context.Background(), cfg.DatabaseURL)
 		if err != nil {
@@ -405,6 +441,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("knowledge library: %v", err)
 		}
+		defer library.Close()
 		// 向量路余弦阈值 config 化(agent-internals A3)。
 		library.SetCosThreshold(cfg.KnowledgeCosThreshold)
 		knowledgeLibrary, knowledgeStore = library, store
@@ -449,12 +486,13 @@ func main() {
 	if interactionLedgerCloser != nil {
 		defer interactionLedgerCloser()
 	}
+	reflectionLedger, _ := interactionLedger.(interaction.RecoveryLedger)
 	// 运营观测实时流（operations-live-stream）：ledger 的旁路观察者——
 	// 广播裁剪后的 wire 事件，饱和丢弃只计数，永不反伤落库。
 	opsStream := NewOpsStream(256)
-	opsCtx, opsCancel := context.WithCancel(context.Background())
+	opsCtx, opsCancel := context.WithCancel(runtimeCtx)
 	defer opsCancel()
-	go opsStream.Run(opsCtx)
+	background.Go(func() { opsStream.Run(opsCtx) })
 	interactionLedger = newObservingLedger(interactionLedger, opsStream.Observe)
 	companionAgent.WithInteractionLedger(interactionLedger)
 	var scheduleReaderSource companion.ScheduleReader
@@ -465,8 +503,8 @@ func main() {
 		scheduleReaderSource = apiSportsScheduleReader{client: reader}
 		companionAgent.WithScheduleReader(scheduleReaderSource)
 	}
-	// 订阅展开节拍（Q17）：每日合并扫描未来 14 天，新赛程增量补提醒。
-	go runSubscriptionExpansion(outboxCtx, subscriptionStore, reminderStore, scheduleReaderSource)
+	// 订阅展开节拍（Q17）：每 12 小时合并扫描未来 14 天，新赛程增量补提醒。
+	background.Go(func() { runSubscriptionExpansion(outboxCtx, subscriptionStore, reminderStore, scheduleReaderSource) })
 	if observationCoordinator != nil {
 		companionAgent.WithObservationCoordinator(observationCoordinator)
 		companionAgent.WithObservationReconcileWindow(func(matchID, eventType string) time.Duration {
@@ -491,18 +529,14 @@ func main() {
 	// simply degrades to Ledger-only recall. The open-thread ledger (C2), the
 	// user talkativeness preference and the portrait override layer (C3
 	// 球球懂我) stay local Postgres tables.
-	memoryCtx, memoryCancel := context.WithCancel(context.Background())
+	memoryCtx, memoryCancel := context.WithCancel(runtimeCtx)
 	defer memoryCancel()
-	memobaseAdapter := memory.NewMemobase(memory.MemobaseConfig{
-		BaseURL: cfg.MemobaseURL,
-		Token:   cfg.MemobaseToken,
-		Timeout: cfg.MemobaseExtractionTimeout(),
-	})
+	reflectionOptions := reflectionRecoveryOptions(reflectionLedger, matchStore, privacyService)
 	var memoryQueue *memory.Queue
 	var memoryPreferenceStore *memory.PostgresRecords
-	// 语义记忆双路（openspec/changes/semantic-memory）：EMBEDDING_BASE_URL
-	// 留空即整体停用（行为=现状 contains 单路）；配置后 Observe 异步嵌写、
-	// Recall 双路合并，任何 embedding 故障弃权。
+	// EMBEDDING_BASE_URL 留空时不装配瞬间索引；配置后 Observe 异步嵌写，
+	// Recall 在画像之外融合内容精确与向量检索。查询 embedding 故障时，
+	// 内容精确路仍可检索已入库素材；写入故障时两路都可能没有该素材。
 	var vectorOptions []memory.QueueOption
 	if cfg.EmbeddingBaseURL != "" && knowledgeEmbedder != nil {
 		if cfg.RecallDecayDays > 0 {
@@ -530,7 +564,8 @@ func main() {
 			log.Fatalf("postgres memory threads: %v", err)
 		}
 		defer memoryThreads.Close()
-		queueOptions := []memory.QueueOption{memory.WithReflections(memoryRecords), memory.WithThreads(memoryThreads), memory.WithPortraitOverlays(memoryRecords), memory.WithCitationStore(memoryRecords)}
+		queueOptions := []memory.QueueOption{memory.WithReflectionStore(memoryRecords), memory.WithUserBarrier(privacyService.WithUser), memory.WithReflections(memoryRecords), memory.WithThreads(memoryThreads), memory.WithPortraitOverlays(memoryRecords), memory.WithCitationStore(memoryRecords)}
+		queueOptions = append(queueOptions, reflectionOptions...)
 		// 画像冲突操作集（portrait-maintenance 阶段一）：Reflection 把新主
 		// 张并入权威层前先经 structured seam 判定 ADD/UPDATE/DELETE/NOOP。
 		// 未配判定模型（CI/evals）即盲 ADD——冲突知识集中在操作集一处，是
@@ -551,7 +586,9 @@ func main() {
 		// 球球懂我 page still edits real state for the running server. 话题
 		// 台账同理挂内存 ThreadStore——缺了它线程候选全静默丢弃，话题台账
 		// 永远为空（2026-09-29 演示轮实证）。
-		queueOptions := append([]memory.QueueOption{memory.WithPortraitOverlays(memory.NewMemoryPortraitOverlays()), memory.WithThreads(memory.NewFake())}, vectorOptions...)
+		queueOptions := []memory.QueueOption{memory.WithReflectionStore(memory.NewMemoryReflectionStore()), memory.WithUserBarrier(privacyService.WithUser), memory.WithPortraitOverlays(memory.NewMemoryPortraitOverlays()), memory.WithThreads(memory.NewFake())}
+		queueOptions = append(queueOptions, reflectionOptions...)
+		queueOptions = append(queueOptions, vectorOptions...)
 		if cfg.MiMoAPIKey != "" {
 			structuredClient := structured.NewClient(cfg.MiMoBaseURL, cfg.MiMoAPIKey, cfg.MiMoModel)
 			queueOptions = append(queueOptions, memory.WithPortraitOps(memory.NewLLMPortraitOpDecider(structuredClient, shadowSlotsFromConfig(cfg))))
@@ -562,19 +599,21 @@ func main() {
 		queueOptions = append(queueOptions, memory.WithPortraitDecay(cfg.PortraitDecayDays))
 		memoryQueue = memory.NewQueue(memobaseAdapter, nil, nil, queueOptions...)
 	}
-	// 球友手记（teammate-journal）：store 按库选（无库=内存态），织写按
-	// key 选（无 key=确定性底稿，手记面永远有内容且零编造）。
+	// 球友手记：无库用内存存储；生成器缺席或失败时回确定性底稿，
+	// 无公开比赛素材则跳过。生成文案只做非空与比分后校验。
 	var journalStore journal.Store
 	var journalMoments journal.MomentSource
 	var journalService *journalService
 	if cfg.DatabaseURL != "" {
 		journalPostgres, journalErr := journal.OpenPostgresStore(context.Background(), cfg.DatabaseURL)
 		if journalErr != nil {
-			log.Printf("journal store: postgres unavailable (%v), falling back to memory", journalErr)
+			log.Fatalf("postgres journal store: %v", journalErr)
 		} else {
 			journalStore = journalPostgres
 			defer journalPostgres.Close()
 		}
+	} else {
+		journalStore = &journal.MemoryStore{}
 	}
 	var journalTextGenerator journal.TextGenerator
 	if llmClient != nil {
@@ -583,10 +622,22 @@ func main() {
 	journalService = newJournalService(matchStore, memoryQueue, journalStore, journalTextGenerator)
 	journalStore = journalService.store
 	journalMoments = journalService.moments
+	privacyService.WithParticipants(privacy.Participant{Name: "queued_memory", Purge: memoryQueue.DropUserMemory})
+	if cfg.DeletionRegistryDir != "" || memobaseAdapter.Configured() {
+		privacyService.WithRemoteMemoryPurge(memobaseAdapter.DeleteUser)
+	}
+	background.Go(func() { privacyService.Run(cleanupCtx) })
 
 	companionAgent.WithMemories(memoryQueue)
-	go memoryQueue.Run(memoryCtx)
-	go runReflectionBeat(memoryCtx, memoryQueue, 15*time.Minute, journalService.afterPostMatch)
+	background.Go(func() { memoryQueue.Run(memoryCtx) })
+	var postMatchConsumer func(context.Context, string, string)
+	if _, persistent := journalStore.(*journal.PostgresStore); !persistent {
+		postMatchConsumer = journalService.afterPostMatch
+	}
+	background.Go(func() { runReflectionBeat(memoryCtx, memoryQueue, 15*time.Minute, postMatchConsumer) })
+	if recoveryStore, ok := journalStore.(*journal.PostgresStore); ok {
+		background.Go(func() { runJournalRecovery(memoryCtx, recoveryStore, journalService, privacyService) })
+	}
 	if llmClient != nil {
 		companionAgent.WithRealizer(companion.NewLLMReplyRealizer(llmClient), cfg.CompanionRealizerTimeout())
 	}
@@ -611,30 +662,27 @@ func main() {
 		})
 	}
 	if outboxRunner != nil {
-		go outboxRunner.RunOutbox(outboxCtx)
+		background.Go(func() { outboxRunner.RunOutbox(outboxCtx) })
 	}
 
-	// 提醒簿清理节拍：过期待递翻 suppressed 并转记忆素材（Q13：错过开球
-	// 的提醒不再补发，成为下次聊天可引用的共同事实）。到点投递由连接内
+	// 提醒簿清理节拍：过期待递翻 suppressed，按赛前/复盘类别转记忆素材
+	// 并保留提醒来源及比赛归属。到点投递由连接内
 	// 低频检查与连接时补递承担（socket 归连接所有）。
-	go proactive.SweepLoop(outboxCtx, reminderStore, func(ctx context.Context, reminder proactive.Reminder) {
-		if memoryQueue == nil {
-			return
-		}
-		_ = memoryQueue.Observe(ctx, memory.Moment{
-			UserID:     reminder.UserID,
-			Kind:       memory.MomentUserFact,
-			Content:    fmt.Sprintf("开球前没等到你：%s 对 %s 的赛前提醒错过了。", reminder.HomeTeam, reminder.AwayTeam),
-			Importance: 0.6,
-			OccurredAt: time.Now().UTC(),
-		})
-	}, time.Minute)
+	background.Go(func() {
+		proactive.SweepLoop(outboxCtx, reminderStore, func(ctx context.Context, reminder proactive.Reminder) {
+			if memoryQueue == nil {
+				return
+			}
+			_ = memoryQueue.Observe(ctx, expiredReminderMoment(reminder))
+		}, time.Minute)
+	})
 
 	mux := http.NewServeMux()
 	// /mcp 只读账本 MCP server（mcp-registry-serve 5.2）：运营台凭证同体系，
 	// 匿名 401；装配细节见 mcp_api.go。
 	mountMCPServer(mux, cfg, matchStore, scheduleReaderSource, operatorStore)
-	watchSessions := conversation.NewWatchSessionRegistry(context.Background(), conversation.Config{})
+	watchSessions := conversation.NewWatchSessionRegistry(runtimeCtx, conversation.Config{})
+	privacyService.OnDeletion(func(userID string) { hub.CloseUser(userID); watchSessions.ForgetUser(userID) })
 	defer watchSessions.Close()
 	var deliveryStore *conversation.PostgresDeliveryStore
 	if cfg.DatabaseURL != "" {
@@ -646,7 +694,28 @@ func main() {
 		defer deliveryStore.Close()
 		watchSessions.WithStore(deliveryStore)
 	}
-	mux.HandleFunc("/health", hub.HandleHealth)
+	requiredChecks := map[string]runtimehealth.Check{}
+	if postgresPrivacy, ok := privacyStore.(*privacy.PostgresStore); ok {
+		requiredChecks["database"] = postgresPrivacy.Ping
+	}
+	if cfg.DeletionRegistryDir != "" {
+		requiredChecks["deletion_registry"] = func(ctx context.Context) error { return privacyService.RegistryHealth(ctx) }
+	}
+	optionalChecks := map[string]runtimehealth.Check{}
+	if memobaseAdapter.Configured() {
+		optionalChecks["remote_memory"] = memobaseAdapter.CheckHealth
+	}
+	if cfg.TTSLocalURL != "" {
+		optionalChecks["local_tts"] = func(context.Context) error {
+			if !ttsLocalProbe.Available() {
+				return errors.New("local tts unavailable")
+			}
+			return nil
+		}
+	}
+	probe := runtimehealth.New(requiredChecks, optionalChecks)
+	mux.HandleFunc("/health", probe.Live)
+	mux.HandleFunc("/ready", probe.Ready)
 	// 客户端语音健康遥测账本（快修 P1 观测面）：watch 连接与 console 面板
 	// 共享同一实例；进程内环形缓冲，重启清零。
 	clientHealthLedger := observation.NewClientHealthLedger()
@@ -670,22 +739,26 @@ func main() {
 	// ADR-0008 operations console API: the three-tier IA data surface
 	// (overview → match → user) behind operator auth + scopes.
 	mux.HandleFunc("/api/console/", handleConsoleAPI(consoleAPI{
-		cfg:            cfg,
-		authz:          authz,
-		matches:        matchStore,
-		traces:         traceReader,
-		ledger:         interactionLedger,
-		sessions:       watchSessions,
-		memories:       memoryQueue,
-		operators:      operatorStore,
-		preferences:    memoryPreferenceStore,
-		writes:         operatorWrites,
-		interruptions:  sharedInterruptions,
-		clientHealth:   clientHealthLedger,
-		supply:         ttsClient,
-		localProbe:     ttsLocalProbe,
-		supplySettings: ttsSupplySettings,
-		jwtSecret:      cfg.JWTSecret,
+		cfg:              cfg,
+		authz:            authz,
+		matches:          matchStore,
+		traces:           traceReader,
+		ledger:           interactionLedger,
+		sessions:         watchSessions,
+		memories:         memoryQueue,
+		reminders:        reminderStore,
+		reminderRecovery: reminderRecovery,
+		privacy:          privacyService,
+		sources:          sourceManager,
+		operators:        operatorStore,
+		preferences:      memoryPreferenceStore,
+		writes:           operatorWrites,
+		interruptions:    sharedInterruptions,
+		clientHealth:     clientHealthLedger,
+		supply:           ttsClient,
+		localProbe:       ttsLocalProbe,
+		supplySettings:   ttsSupplySettings,
+		jwtSecret:        cfg.JWTSecret,
 	}))
 	// 知识策展面（knowledge-curation-console）：/api/console/knowledge 子树，
 	// ServeMux 最长前缀优先、独立路由表，不动 console 既有注册表。
@@ -725,15 +798,7 @@ func main() {
 	webApp := http.FileServer(http.Dir(resolveWebAppDir()))
 	// ADR-0008 operations console (built from ../console/dist), hash-routed
 	// SPA: /console/ serves index.html, /console redirects to keep the slash.
-	consoleApp := http.FileServer(http.Dir(resolveConsoleDir()))
-	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/console" {
-			http.Redirect(w, r, "/console/", http.StatusPermanentRedirect)
-			return
-		}
-		consoleApp.ServeHTTP(w, r)
-	})
-	mux.Handle("/console/", http.StripPrefix("/console/", consoleApp))
+	registerConsolePages(mux, resolveConsoleDir())
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/app.html" {
 			http.Redirect(w, r, "/", http.StatusPermanentRedirect)
@@ -749,11 +814,14 @@ func main() {
 		hub: hub, matchStore: matchStore, traceReader: traceReader, watchSessions: watchSessions,
 		agent: companionAgent, tts: ttsClient, asr: asrClient, cfg: cfg, memories: memoryQueue,
 		reminders:        reminderStore,
+		reminderRecovery: reminderRecovery,
 		submittedSignals: submittedUserSignals,
 		ambient:          ambientSidecar,
 		turnSidecar:      turnSidecar,
 		userAffect:       userAffectSidecar,
 		clientHealth:     clientHealthLedger,
+		sessions:         sessionManager,
+		privacy:          privacyService,
 	}))
 	// /ws/ops 运营观测流（operations-live-stream）：复用鉴权链升级 + 运营
 	// 面放行；订阅者只收裁剪后的 wire 事件（无正文）。
@@ -761,9 +829,27 @@ func main() {
 
 	addr := ":" + cfg.Port
 	log.Printf("qiuqiu server starting on %s", addr)
-	if err := newHTTPServer(addr, mux).ListenAndServe(); err != nil {
-		log.Fatalf("server: %v", err)
+	server := newHTTPServer(addr, mux)
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-runtimeCtx.Done()
+		probe.Drain()
+		hub.CloseAll()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("server shutdown: %v", err)
+		}
+	}()
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("server: %v", err)
 	}
+	runtimeCancel()
+	<-shutdownDone
+	sourceManager.Close()
+	background.Wait()
+	memoryQueue.WaitForVectorWrites()
 }
 
 // shadowSlotsFromConfig 把 config 里的可遮蔽合成槽清单（"topic/subTopic" CSV）
@@ -780,6 +866,13 @@ func shadowSlotsFromConfig(cfg *config.Config) []memory.PortraitSlotRef {
 	return slots
 }
 
+func configuredSpeechRecognizer(cfg *config.Config) *asr.Client {
+	if cfg == nil {
+		return asr.NewClient("")
+	}
+	return asr.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-asr")
+}
+
 func configuredSpeechSynthesizer(cfg *config.Config) speechSynthesizer {
 	if cfg == nil {
 		return nil
@@ -788,9 +881,13 @@ func configuredSpeechSynthesizer(cfg *config.Config) speechSynthesizer {
 		return tts.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-tts").WithVoice(cfg.MiMoVoice)
 	}
 	if strings.EqualFold(cfg.Environment, "development") && strings.TrimSpace(os.Getenv("QIUQIU_RUNTIME_TTS")) == "1" {
-		return tts.NewMockClient([]byte("qiuqiu-runtime-eval-audio"))
+		return tts.NewMockClient(runtimeTTSAudio())
 	}
 	return nil
+}
+
+func runtimeTTSAudio() []byte {
+	return asr.PCM16ToWAV(make([]byte, 64000))
 }
 
 // configuredTTSSupply 装配语音供给三态开关（tts-supply-switch）：云腿
@@ -922,89 +1019,40 @@ func runObservationExpiry(ctx context.Context, coordinator observation.Coordinat
 	}
 }
 
-// runReflectionBeat is the ADR-0006 reflection: after each ended match and on
-// an idle ticker it flushes pending extractions, refreshes the user portrait
-// and persists an audit record citing the ledger sequences observed since the
-// previous beat. The same ticker expires stale open threads (C2): expired is
-// distinct from addressed, and every expiry is written to the audit table by
-// the thread store. Failures are logged; reflection never touches replies.
-// reflectFallbackRounds 是 idle 反思的低活跃兜底周期（memory-scoring 8.2）：
-// 每 N 个 idle 轮强制全量反映一次——重要性门槛拦掉零新洞察的白跑，但不让
-// 低活跃用户的画像维护彻底停摆（spec：定时兜底保留）。15min idle 间隔 ×5
-// = 至多 75 分钟一次兜底。
+// 旧装配保留的兜底轮数；现役任务资格由 memory 的反思存储决定。
 const reflectFallbackRounds = 5
 
-func runReflectionBeat(ctx context.Context, memoryQueue *memory.Queue, idleInterval time.Duration, afterPostMatch func(ctx context.Context, userID, matchID string)) {
+// runReflectionBeat 启动即扫描，此后每 2 分钟恢复并执行符合资格的反思。
+// 15 分钟 idle 资格、重要性累计阈值及每 5 个 idle 轮的兜底由反思存储管理，
+// 不承诺固定 75 分钟完成：扫描、租约与重试会影响实际执行时间。
+// 同拍清理过期话题，expired 与 addressed 分开记录；反思不改写当前回复。
+func runReflectionBeat(ctx context.Context, memoryQueue *memory.Queue, idleInterval time.Duration, afterPostMatch func(context.Context, string, string)) {
 	if memoryQueue == nil {
 		return
 	}
-	lastIdle := time.Now()
-	expireThreads := func() {
-		expireCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		expired, err := memoryQueue.ExpireStaleThreads(expireCtx, time.Now().UTC(), memory.DefaultThreadTTL)
-		if err != nil {
-			if !errors.Is(err, memory.ErrNotSupported) {
-				log.Printf("memory thread expiry error: %v", err)
-			}
-			return
-		}
-		if len(expired) > 0 {
-			log.Printf("memory: expired %d stale open thread(s)", len(expired))
-		}
-	}
-	reflect := func(userID, matchID, trigger string) {
-		reflectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if _, err := memoryQueue.ReflectNow(reflectCtx, userID, matchID, trigger); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("memory reflection (%s) error for user %q: %v", trigger, userID, err)
-		}
-		// 球友手记挂点（teammate-journal 10.1）：reflection 冲洗后账本终场
-		// 事实就绪，手记生成尽力而为（失败只记日志）。
-		if trigger == "post_match" && afterPostMatch != nil {
-			afterPostMatch(reflectCtx, userID, matchID)
-		}
-	}
-	expireThreads()
 	ticker := time.NewTicker(2 * time.Minute)
 	defer ticker.Stop()
-	idleRounds := 0
 	for {
+		beatCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		results, err := memoryQueue.ReflectionBeat(beatCtx, time.Now().UTC())
+		cancel()
+		if err != nil && !errors.Is(err, memory.ErrUnavailable) && ctx.Err() == nil {
+			log.Printf("reflection recovery: %v", err)
+		}
+		for _, result := range results {
+			if result.Trigger == "post_match" && afterPostMatch != nil {
+				journalCtx, journalCancel := context.WithTimeout(ctx, 30*time.Second)
+				afterPostMatch(journalCtx, result.UserID, result.MatchID)
+				journalCancel()
+			}
+		}
+		expireCtx, expireCancel := context.WithTimeout(ctx, 5*time.Second)
+		_, _ = memoryQueue.ExpireStaleThreads(expireCtx, time.Now().UTC(), memory.DefaultThreadTTL)
+		expireCancel()
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			expireThreads()
-			users := memoryQueue.ActiveUsers()
-			if len(users) == 0 {
-				continue
-			}
-			if ended := memoryQueue.TakeMatchEnds(); len(ended) > 0 {
-				for _, userID := range users {
-					// reflection-attribution：审计标签用用户实际看过的那场
-					// 终场（多场取最近互动的），没看任何一场则空标签——冲洗
-					// 与画像刷新照常，不把别人的比赛挂到用户头上。
-					reflect(userID, memoryQueue.RecentEndedMatchFor(userID, ended), "post_match")
-				}
-				lastIdle = time.Now()
-				continue
-			}
-			if time.Since(lastIdle) < idleInterval {
-				continue
-			}
-			lastIdle = time.Now()
-			idleRounds++
-			for _, userID := range users {
-				// 8.2 重要性阈值：常规 idle 轮只反映「有新料」的用户（自上
-				// 次 beat 的新增 importance 累计过门槛）——零新洞察的反思
-				// 不再白跑；每 fallbackRounds 轮强制全量一轮，低活跃用户的
-				// 定时兜底保留（spec：定时兜底保留）。post_match 不受此门。
-				hasNewMaterial := memoryQueue.PendingImportance(userID) >= memory.ReflectImportanceThreshold
-				if !hasNewMaterial && idleRounds%reflectFallbackRounds != 0 {
-					continue
-				}
-				reflect(userID, "", "idle")
-			}
 		}
 	}
 }
@@ -1581,19 +1629,7 @@ type wsWriter struct {
 }
 
 func (w *wsWriter) SendJSON(msg interface{}) error {
-	data, err := json.Marshal(msg)
-	if err != nil {
-		log.Printf("ws marshal error: %v", err)
-		return err
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := w.conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		log.Printf("ws write error: %v", err)
-		return err
-	}
-	return nil
+	return w.SendJSONContext(context.Background(), msg)
 }
 
 func (w *wsWriter) SendBinary(data []byte) {
@@ -1606,24 +1642,7 @@ func (w *wsWriter) SendBinary(data []byte) {
 }
 
 func (w *wsWriter) SendAudio(meta interface{}, data []byte) error {
-	encoded, err := json.Marshal(meta)
-	if err != nil {
-		log.Printf("ws audio metadata marshal error: %v", err)
-		return err
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := w.conn.WriteMessage(websocket.TextMessage, encoded); err != nil {
-		log.Printf("ws audio metadata write error: %v", err)
-		return err
-	}
-	w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := w.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
-		log.Printf("ws audio write error: %v", err)
-		return err
-	}
-	return nil
+	return w.SendAudioContext(context.Background(), meta, data)
 }
 
 func (w *wsWriter) Ping() error {

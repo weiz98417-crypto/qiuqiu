@@ -8,11 +8,14 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"qiuqiu/internal/privacy"
 )
 
 // VectorMomentStore 是向量路的接缝：PostgresVectorStore 是生产实现，测试
@@ -48,10 +51,13 @@ func (s *PostgresVectorStore) Store(ctx context.Context, moment Moment, embeddin
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("vector store unavailable")
 	}
+	if err := privacy.CheckDeletion(ctx, s.pool, moment.UserID); err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx, `
-INSERT INTO embedding_moments (user_id, kind, content, importance, occurred_at, embedding)
-VALUES ($1, $2, $3, $4, $5, $6)`,
-		moment.UserID, string(moment.Kind), moment.Content, moment.Importance, moment.OccurredAt, embedding)
+INSERT INTO embedding_moments (user_id, kind, content, importance, occurred_at, embedding, match_id)
+VALUES ($1, $2, $3, $4, $5, $6::vector, $7)`,
+		moment.UserID, string(moment.Kind), moment.Content, moment.Importance, moment.OccurredAt, vectorText(embedding), moment.MatchID)
 	if err != nil {
 		return fmt.Errorf("vector store insert: %w", err)
 	}
@@ -65,14 +71,17 @@ func (s *PostgresVectorStore) Search(ctx context.Context, userID string, embeddi
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("vector store unavailable")
 	}
+	if err := privacy.CheckDeletion(ctx, s.pool, userID); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 5
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT content, importance, occurred_at, 1 - (embedding <=> $2) FROM embedding_moments
+SELECT content, importance, occurred_at, 1 - (embedding <=> $2::vector) FROM embedding_moments
 WHERE user_id = $1
-ORDER BY embedding <=> $2
-LIMIT $3`, userID, embedding, limit)
+ORDER BY embedding <=> $2::vector
+LIMIT $3`, userID, vectorText(embedding), limit)
 	if err != nil {
 		return nil, fmt.Errorf("vector store search: %w", err)
 	}
@@ -92,6 +101,21 @@ LIMIT $3`, userID, embedding, limit)
 	return recalls, nil
 }
 
+// pgx encodes a bare []float32 as a PostgreSQL array ({...}). pgvector
+// requires vector text ([...]) unless its custom codec has been registered.
+func vectorText(embedding []float32) string {
+	var builder strings.Builder
+	builder.WriteByte('[')
+	for index, value := range embedding {
+		if index > 0 {
+			builder.WriteByte(',')
+		}
+		builder.WriteString(strconv.FormatFloat(float64(value), 'g', -1, 32))
+	}
+	builder.WriteByte(']')
+	return builder.String()
+}
+
 // likeEscape 转义 ILIKE 模式中的通配符与转义符本身。
 func likeEscape(value string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
@@ -101,6 +125,9 @@ func likeEscape(value string) string {
 func (s *PostgresVectorStore) SearchByContent(ctx context.Context, userID, pattern string, limit int) ([]Recall, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("vector store unavailable")
+	}
+	if err := privacy.CheckDeletion(ctx, s.pool, userID); err != nil {
+		return nil, err
 	}
 	if limit <= 0 {
 		limit = 5
@@ -137,6 +164,7 @@ LIMIT $3`, userID, likeEscape(pattern), limit)
 type MemoryVectorStore struct {
 	mu      sync.Mutex
 	vectors []storedVector
+	nextID  int64
 }
 
 type storedVector struct {
@@ -157,6 +185,8 @@ func (s *MemoryVectorStore) Store(_ context.Context, moment Moment, embedding []
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.nextID++
+	moment.ID = fmt.Sprintf("%d", s.nextID)
 	s.vectors = append(s.vectors, storedVector{moment: moment, embedding: embedding})
 	return nil
 }
@@ -270,10 +300,27 @@ type MomentLister interface {
 	ForgetMoment(ctx context.Context, userID, momentID string) error
 }
 
+// MatchMomentLister selects a match before limiting its album material. The
+// user's newer matches must not displace moments from an older match.
+type MatchMomentLister interface {
+	ListMomentsForMatch(ctx context.Context, userID, matchID string, limit int) ([]Moment, error)
+}
+
 // ListMoments 按发生时间倒序列举(新瞬间在前),分页语义 offset/limit。
 func (s *PostgresVectorStore) ListMoments(ctx context.Context, userID string, limit, offset int) ([]Moment, error) {
+	return s.listMoments(ctx, userID, "", false, limit, offset)
+}
+
+func (s *PostgresVectorStore) ListMomentsForMatch(ctx context.Context, userID, matchID string, limit int) ([]Moment, error) {
+	return s.listMoments(ctx, userID, matchID, true, limit, 0)
+}
+
+func (s *PostgresVectorStore) listMoments(ctx context.Context, userID, matchID string, filterMatch bool, limit, offset int) ([]Moment, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("vector store unavailable")
+	}
+	if err := privacy.CheckDeletion(ctx, s.pool, userID); err != nil {
+		return nil, err
 	}
 	if limit <= 0 {
 		limit = 20
@@ -282,10 +329,10 @@ func (s *PostgresVectorStore) ListMoments(ctx context.Context, userID string, li
 		offset = 0
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT id, kind, content, importance, occurred_at FROM embedding_moments
-WHERE user_id = $1
+SELECT id, kind, content, importance, occurred_at, match_id FROM embedding_moments
+WHERE user_id = $1 AND (NOT $4::boolean OR match_id = $5)
 ORDER BY occurred_at DESC, id DESC
-LIMIT $2 OFFSET $3`, userID, limit, offset)
+LIMIT $2 OFFSET $3`, userID, limit, offset, filterMatch, matchID)
 	if err != nil {
 		return nil, fmt.Errorf("vector store list: %w", err)
 	}
@@ -294,7 +341,7 @@ LIMIT $2 OFFSET $3`, userID, limit, offset)
 	for rows.Next() {
 		var moment Moment
 		var kind, momentID string
-		if err := rows.Scan(&momentID, &kind, &moment.Content, &moment.Importance, &moment.OccurredAt); err != nil {
+		if err := rows.Scan(&momentID, &kind, &moment.Content, &moment.Importance, &moment.OccurredAt, &moment.MatchID); err != nil {
 			return nil, fmt.Errorf("vector store list scan: %w", err)
 		}
 		moment.ID = momentID
@@ -310,6 +357,9 @@ func (s *PostgresVectorStore) ForgetMoment(ctx context.Context, userID, momentID
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("vector store unavailable")
 	}
+	if err := privacy.CheckDeletion(ctx, s.pool, userID); err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM embedding_moments WHERE user_id = $1 AND id = $2`, userID, momentID)
 	if err != nil {
 		return fmt.Errorf("vector store forget: %w", err)
@@ -319,3 +369,66 @@ func (s *PostgresVectorStore) ForgetMoment(ctx context.Context, userID, momentID
 	}
 	return nil
 }
+
+func (s *MemoryVectorStore) ListMoments(ctx context.Context, userID string, limit, offset int) ([]Moment, error) {
+	return s.listMoments(ctx, userID, "", false, limit, offset)
+}
+
+func (s *MemoryVectorStore) ListMomentsForMatch(ctx context.Context, userID, matchID string, limit int) ([]Moment, error) {
+	return s.listMoments(ctx, userID, matchID, true, limit, 0)
+}
+
+func (s *MemoryVectorStore) listMoments(ctx context.Context, userID, matchID string, filterMatch bool, limit, offset int) ([]Moment, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, ErrUnavailable
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	moments := make([]Moment, 0, len(s.vectors))
+	for index := len(s.vectors) - 1; index >= 0; index-- {
+		if moment := s.vectors[index].moment; moment.UserID == userID && (!filterMatch || moment.MatchID == matchID) {
+			moments = append(moments, moment)
+		}
+	}
+	sort.SliceStable(moments, func(left, right int) bool {
+		return moments[left].OccurredAt.After(moments[right].OccurredAt)
+	})
+	if offset >= len(moments) {
+		return []Moment{}, nil
+	}
+	return moments[offset:min(offset+limit, len(moments))], nil
+}
+
+func (s *MemoryVectorStore) ForgetMoment(ctx context.Context, userID, momentID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s == nil {
+		return ErrUnavailable
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index, stored := range s.vectors {
+		if stored.moment.UserID == userID && stored.moment.ID == momentID {
+			s.vectors = append(s.vectors[:index], s.vectors[index+1:]...)
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+var (
+	_ MomentLister      = (*PostgresVectorStore)(nil)
+	_ MomentLister      = (*MemoryVectorStore)(nil)
+	_ MatchMomentLister = (*PostgresVectorStore)(nil)
+	_ MatchMomentLister = (*MemoryVectorStore)(nil)
+)

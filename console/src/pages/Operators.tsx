@@ -31,7 +31,7 @@ export default function Operators() {
   const [creating, setCreating] = useState(false);
   const [issuedToken, setIssuedToken] = useState<{ name: string; token: string } | null>(null);
 
-  const operators = useAsync<{ operators: OperatorRow[] }>(() => consoleApi.operators(), []);
+  const operators = useAsync<{ operators: OperatorRow[] }>((signal) => consoleApi.operators(signal), []);
 
   const createOperator = useCallback(
     async (values: { name: string; role: 'director' | 'auditor' }) => {

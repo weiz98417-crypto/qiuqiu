@@ -28,7 +28,7 @@ func replyReasonWire(codes []string) map[string]interface{} {
 
 type websocketResponseSink struct{ writer *wsWriter }
 
-func (sink websocketResponseSink) DeliverReply(_ context.Context, delivery conversation.ReplyDelivery) error {
+func (sink websocketResponseSink) DeliverReply(ctx context.Context, delivery conversation.ReplyDelivery) error {
 	data := qiuqiuReplyData(
 		delivery.Text,
 		delivery.TraceID,
@@ -40,14 +40,14 @@ func (sink websocketResponseSink) DeliverReply(_ context.Context, delivery conve
 	if reason := replyReasonWire(delivery.ReasonCodes); reason != nil {
 		data["reason"] = reason
 	}
-	return sink.writer.SendJSON(map[string]interface{}{
+	return sink.writer.SendJSONContext(ctx, map[string]interface{}{
 		"type":  "event",
 		"event": "qiuqiu_reply",
 		"data":  data,
 	})
 }
 
-func (sink websocketResponseSink) DeliverAudio(_ context.Context, delivery conversation.AudioDelivery) error {
+func (sink websocketResponseSink) DeliverAudio(ctx context.Context, delivery conversation.AudioDelivery) error {
 	message := map[string]interface{}{
 		"type":        "voice_audio",
 		"mime":        delivery.MIME,
@@ -57,10 +57,10 @@ func (sink websocketResponseSink) DeliverAudio(_ context.Context, delivery conve
 		"deliveryKey": delivery.DeliveryKey,
 		"source":      delivery.Source,
 	}
-	return sink.writer.SendAudio(message, delivery.Data)
+	return sink.writer.SendAudioContext(ctx, message, delivery.Data)
 }
 
-func (sink websocketResponseSink) DeliverStatus(_ context.Context, status conversation.DeliveryStatus) error {
+func (sink websocketResponseSink) DeliverStatus(ctx context.Context, status conversation.DeliveryStatus) error {
 	message := map[string]interface{}{
 		"type":  status.Kind + "_status",
 		"state": status.State,
@@ -71,7 +71,7 @@ func (sink websocketResponseSink) DeliverStatus(_ context.Context, status conver
 	if status.TraceID != "" {
 		message["traceId"] = status.TraceID
 	}
-	return sink.writer.SendJSON(message)
+	return sink.writer.SendJSONContext(ctx, message)
 }
 
 // collectingResponseSink 是操作台 HTTP 语音路径的 ResponseSink：帧不外发，

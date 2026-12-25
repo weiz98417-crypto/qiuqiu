@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,109 @@ import 'package:qiuqiu/services/session_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('logout during 401 cleanup cannot start an anonymous fallback',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'session_user_id': 'usr_old',
+      'session_id': 'ses_old',
+      'session_expires_at': DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 15))
+          .toIso8601String(),
+    });
+    final storage = BlockingClearSessionSecretStore();
+    final revokeStarted = Completer<void>();
+    var anonymousRequests = 0;
+    final service = SessionService(
+        secretStorage: storage,
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/refresh')) {
+            return http.Response('{}', 401);
+          }
+          if (request.url.path.endsWith('/revoke')) {
+            revokeStarted.complete();
+            return http.Response('{}', 200);
+          }
+          anonymousRequests++;
+          throw StateError('obsolete anonymous fallback');
+        }));
+    addTearDown(service.close);
+    final ensuring = service.ensureSession(
+        baseUrl: 'http://qiuqiu.example', deviceId: 'device_old');
+    final rejected = expectLater(ensuring, throwsA(isA<SessionException>()));
+    await storage.deleting.future;
+    final loggingOut = service.logout(baseUrl: 'http://qiuqiu.example');
+    await revokeStarted.future;
+    storage.releaseDelete.complete();
+    await loggingOut;
+    await rejected;
+    expect(anonymousRequests, 0);
+    expect(storage.values, isEmpty);
+  });
+
+  test('logout notifies immediately and fences a delayed refresh response',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'session_user_id': 'usr_old',
+      'session_id': 'ses_old',
+      'session_expires_at': DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 15))
+          .toIso8601String(),
+    });
+    final refreshStarted = Completer<void>();
+    final refreshResponse = Completer<http.Response>();
+    final revokeStarted = Completer<void>();
+    final revokeResponse = Completer<http.Response>();
+    final secretStorage = MemorySessionSecretStore({
+      'session_access_token': 'old_access',
+      'session_refresh_token': 'old_refresh',
+    });
+    final service = SessionService(
+      secretStorage: secretStorage,
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/refresh')) {
+          refreshStarted.complete();
+          return refreshResponse.future;
+        }
+        expect(request.url.path, '/api/sessions/revoke');
+        expect(jsonDecode(request.body), {'refreshToken': 'old_refresh'});
+        revokeStarted.complete();
+        return revokeResponse.future;
+      }),
+    );
+    addTearDown(service.close);
+    var notifications = 0;
+    final subscription = service.onLogout.listen((_) => notifications++);
+    addTearDown(subscription.cancel);
+    final refreshing = service.ensureSession(
+        baseUrl: 'http://qiuqiu.example', deviceId: 'device_old');
+    final rejected = expectLater(refreshing, throwsA(isA<SessionException>()));
+    await refreshStarted.future;
+    final loggingOut = service.logout(baseUrl: 'http://qiuqiu.example');
+    expect(notifications, 1);
+    await revokeStarted.future;
+    revokeResponse.complete(http.Response('{}', 200));
+    await loggingOut;
+    refreshResponse.complete(http.Response(
+        jsonEncode({
+          'userId': 'usr_old',
+          'sessionId': 'ses_old',
+          'accessToken': 'late_access',
+          'refreshToken': 'late_refresh',
+          'expiresAt': DateTime.now()
+              .toUtc()
+              .add(const Duration(minutes: 15))
+              .toIso8601String(),
+        }),
+        200));
+    await rejected;
+    expect(secretStorage.values, isEmpty);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('session_user_id'), isNull);
+    expect(prefs.getString('session_expires_at'), isNull);
+  });
+
   test('normalizes websocket URLs to the session API origin', () {
     expect(
       normalizeAPIBaseURL('wss://qiuqiu.example/ws/match/test'),
@@ -237,4 +341,26 @@ class ThrowingSessionSecretStore implements SessionSecretStore {
 
   @override
   Future<void> delete(String key) => throw StateError('storage unavailable');
+}
+
+class BlockingClearSessionSecretStore extends MemorySessionSecretStore {
+  final deleting = Completer<void>();
+  final releaseDelete = Completer<void>();
+  bool _blocked = false;
+
+  BlockingClearSessionSecretStore()
+      : super({
+          'session_access_token': 'old_access',
+          'session_refresh_token': 'old_refresh',
+        });
+
+  @override
+  Future<void> delete(String key) async {
+    if (!_blocked && key == 'session_access_token') {
+      _blocked = true;
+      deleting.complete();
+      await releaseDelete.future;
+    }
+    await super.delete(key);
+  }
 }

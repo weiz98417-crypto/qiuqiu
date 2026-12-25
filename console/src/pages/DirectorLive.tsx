@@ -1,448 +1,492 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App as AntApp, Button, Card, Col, Input, Row, Segmented, Select, Space, Tag, Typography } from 'antd';
-import { useParams } from 'react-router-dom';
-import { ApiError } from '../api/client';
-import BehaviorBar from '../director/BehaviorBar';
-import DraftCard from '../director/DraftCard';
-import FactTimeline from '../director/FactTimeline';
-import VoiceDraft from '../director/VoiceDraft';
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Drawer, Form, Input, InputNumber, Modal } from "antd";
+import MatchSettings from '../components/MatchSettings';
+import MatchUsers from '../components/MatchUsers';
+import { sessionOperator } from "../api/client";
 import {
-  type DirectorConflict,
-  type DirectorEventRow,
-  type MatchClockState,
-  type RosterPlayer,
   correctEvent,
   factTransition,
   loadClock,
   loadConfig,
   loadEvents,
-
   patchClock,
-  publishEvent,
   resolveConflict,
-} from '../director/api';
-import { createDraft, formatClock, toEventPayload, updateDraft, type Draft } from '../director/event-model';
+  type DirectorConflict,
+  type DirectorEventRow,
+  type MatchClockState,
+  type RosterPlayer,
+} from "../director/api";
+import FactTimeline from "../director/FactTimeline";
+import LegacyEventEditor from "../director/LegacyEventEditor";
+import { elapsedClockSeconds } from "../director/draft-form";
+import EventComposer, { Field } from "../director/composer/EventComposer";
+import MatchControlBar from "../director/composer/MatchControlBar";
+import { actionLabel, historyLabel, outcomeLabel } from "../director/composer/history-labels";
+import { actionResultLabel } from '../director/composer/catalog';
 import {
-  draftFromEvent,
-  elapsedClockSeconds,
-  formFromDraft,
-  mergedDraftForSubmit,
-  type DraftFormState,
-} from '../director/draft-form';
+  createComposition,
+  listCompositions,
+  listCompositionRevisions,
+  newOutcome,
+  normalizeComposition,
+  previewComposition,
+  publishComposition,
+  uid,
+  type Command,
+  type Composition,
+  type CompositionResult,
+  type Score,
+  type Team,
+} from "../director/composer/model";
+import "../director/composer/composer.css";
 
-const { Text } = Typography;
-
-interface TeamRoster {
-  players: RosterPlayer[];
-  active: boolean;
-}
-
-// 实战导演页（新版，ADR-0011）：/console/match/:matchId/director。
-// 老页面 operator.html#live 的四步迁移：事件模型 → 草稿卡 → 语音流 →
-// 事实时间线；请求形状与 operator-control evals 断言逐字一致。
+const timeText = (s: number) =>
+  `${Math.floor(s / 60)
+    .toString()
+    .padStart(2, "0")}:${(s % 60).toString().padStart(2, "0")}`;
 export default function DirectorLive() {
-  const { matchId = '' } = useParams<{ matchId: string }>();
-  const { message: messageApi } = AntApp.useApp();
-
-  const [homeTeam, setHomeTeam] = useState('');
-  const [awayTeam, setAwayTeam] = useState('');
-  const [rosters, setRosters] = useState<{ home: TeamRoster; away: TeamRoster }>({
-    home: { players: [], active: true },
-    away: { players: [], active: false },
-  });
-  const [side, setSide] = useState<'home' | 'away'>('home');
-  const [playerSearch, setPlayerSearch] = useState('');
-  const [clock, setClock] = useState<MatchClockState>({ period: 'pre_match', elapsedSeconds: 0, running: false, version: 0 });
-  const [confirmedScore, setConfirmedScore] = useState({ home: 0, away: 0 });
-  const [draft, setDraft] = useState<Draft>(() => createDraft());
-  const [form, setForm] = useState<DraftFormState>({
-    occurredClock: '00:00',
-    intensity: '3',
-    factStatus: 'confirmed',
-    action: '',
-    mode: 'auto',
-    description: '',
-    proactive: '',
-    correctionReason: '',
-    scoreHome: '',
-    scoreAway: '',
-    mainPlayer: '',
-  });
-  const [events, setEvents] = useState<DirectorEventRow[]>([]);
-  const [conflicts, setConflicts] = useState<DirectorConflict[]>([]);
-  const [correctingId, setCorrectingId] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const [, setClockTick] = useState(0);
-  useEffect(() => {
-    if (!clock.running) return undefined;
-    const timer = setInterval(() => setClockTick((value) => value + 1), 1000);
-    return () => clearInterval(timer);
-  }, [clock.running]);
-
-  const currentClockElapsed = useCallback(
-    () => elapsedClockSeconds(clock, Date.now()),
-    [clock],
-  );
-
-  const refreshTimeline = useCallback(async () => {
-    const data = await loadEvents(matchId);
-    setEvents(data.events || []);
-    setConflicts(data.conflicts || []);
-  }, [matchId]);
-
-  const refreshAll = useCallback(async () => {
-    const [configData, clockData] = await Promise.all([
-      loadConfig(matchId),
-      loadClock(matchId).catch(() => null),
-    ]);
-    // GET /config 的响应是 { config, snapshot } 两层。
-    const config = ((configData as Record<string, unknown>).config ?? configData) as Record<string, unknown>;
-    const snapshot = (configData.snapshot ?? {}) as { score?: { home: number; away: number }; period?: string };
-    setHomeTeam(String(config.homeTeam ?? ''));
-    setAwayTeam(String(config.awayTeam ?? ''));
-    setRosters({
-      home: { players: (config.homePlayers as RosterPlayer[]) ?? [], active: config.homeActive !== false },
-      away: { players: (config.awayPlayers as RosterPlayer[]) ?? [], active: config.awayActive === true },
+  const { matchId = "" } = useParams<{ matchId: string }>();
+  return <DirectorLiveForMatch key={matchId} matchId={matchId} />;
+}
+function DirectorLiveForMatch({ matchId }: { matchId: string }) {
+  const operator = sessionOperator()?.name ?? "operator";
+  const [teams, setTeams] = useState({ home: "", away: "" }),
+    [rosters, setRosters] = useState<Record<Team, RosterPlayer[]>>({
+      home: [],
+      away: [],
     });
-    if (snapshot.score) setConfirmedScore({ home: Number(snapshot.score.home || 0), away: Number(snapshot.score.away || 0) });
-    if (clockData?.clock) {
-      setClock({
-        period: clockData.clock.period || 'pre_match',
-        elapsedSeconds: Number(clockData.clock.elapsedSeconds || 0),
-        running: Boolean(clockData.clock.running),
-        anchorAt: clockData.clock.anchorAt ?? null,
-        version: Number(clockData.clock.version || 0),
+  const [clock, setClock] = useState<MatchClockState>({
+    period: "pre_match",
+    elapsedSeconds: 0,
+    running: false,
+    version: 0,
+  });
+  const [score, setScore] = useState<Score>({ home: 0, away: 0 }),
+    [shootoutScore, setShootoutScore] = useState<Score>();
+  const [records, setRecords] = useState<Composition[]>([]),
+    [version, setVersion] = useState(0),
+    [events, setEvents] = useState<DirectorEventRow[]>([]),
+    [conflicts, setConflicts] = useState<DirectorConflict[]>([]),
+    [error, setError] = useState(""),
+    [loaded, setLoaded] = useState(false),
+    [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<Composition>(),
+    [editorKey, setEditorKey] = useState(0),
+    [historyReason, setHistoryReason] = useState("");
+ const [revisions,setRevisions]=useState<Record<string,Composition[]>>({});
+  const [scoreOpen, setScoreOpen] = useState(false),
+    [scoreForm] = Form.useForm<{
+      home: number;
+      away: number;
+      reason: string;
+    }>();
+  const scorePending = useRef<Command | undefined>(undefined);
+ const scorePendingKey=useRef('');
+  const [legacy, setLegacy] = useState<DirectorEventRow>();
+  const [panel, setPanel] = useState<'settings' | 'users' | null>(null);
+  const active = useRef(true);
+  const readSequence = useRef(0);
+  const factWatermark = useRef(0);
+  const clockWatermark = useRef(0);
+  const refresh = useCallback(
+    async (signal?: AbortSignal) => {
+      const request = ++readSequence.current;
+      const [configData, clockData, eventData, compositions] =
+        await Promise.all([
+          loadConfig(matchId, signal),
+          loadClock(matchId, signal),
+          loadEvents(matchId, signal),
+          listCompositions(matchId, signal),
+        ]);
+      if (signal?.aborted || !active.current || request !== readSequence.current) return;
+      const config = (configData.config ?? configData) as Record<
+        string,
+        unknown
+      >;
+      const snapshot = configData.snapshot as
+        { score?: Score; shootoutScore?: Score } | undefined;
+      setTeams({
+        home: String(config.homeTeam ?? "主队"),
+        away: String(config.awayTeam ?? "客队"),
       });
-    }
-    await refreshTimeline();
-  }, [matchId, refreshTimeline]);
-
-  useEffect(() => {
-    if (!matchId) return;
-    refreshAll().catch((err) => messageApi.error(`导演台加载失败：${err instanceof Error ? err.message : String(err)}`));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matchId]);
-
-  const applyDraftAction = useCallback((action: Parameters<typeof updateDraft>[1]) => {
-    setDraft((current) => updateDraft(current, action));
-  }, []);
-
-  // —— 表单回填：只在草稿被整体替换（选行为/清空/拉回更正）时重置表单 ——
-  // 不能挂 [draft] 逐次同步：用户正在编辑的描述/话术会被草稿里的旧值清掉
-  // （老页面 renderCurrentDraft({ preserveForm: true }) 防的就是这个）。
-  // 「何时回填」的 preserve 语义留在组件；「如何映射」在 draft-form 纯 module。
-  const syncFormFromDraft = useCallback((source: Draft) => {
-    setForm(formFromDraft(source));
-  }, []);
-
-  const applyPreset = useCallback(
-    (eventType: string) => {
-      let next = updateDraft(draft, {
-        type: 'select_event',
-        eventType,
-        period: clock.period,
-        elapsedSeconds: currentClockElapsed(),
-        clockVersion: Number(clock.version || 0),
+      setRosters({
+        home: (config.homePlayers as RosterPlayer[]) ?? [],
+        away: (config.awayPlayers as RosterPlayer[]) ?? [],
       });
-      next = updateDraft(next, { type: 'set_field', field: 'source', value: 'operator' });
-      if (eventType === 'score_correction') {
-        next = updateDraft(next, { type: 'set_field', field: 'scoreBefore', value: { ...confirmedScore } });
-        next = updateDraft(next, { type: 'set_field', field: 'scoreOverride', value: { ...confirmedScore } });
+      if (clockData.clock.version >= clockWatermark.current) {
+        clockWatermark.current = clockData.clock.version;
+        setClock(clockData.clock);
       }
-      setDraft(next);
-      syncFormFromDraft(next);
+      if (compositions.matchFactVersion >= factWatermark.current) {
+        factWatermark.current = compositions.matchFactVersion;
+        if (snapshot?.score) setScore(snapshot.score);
+        setShootoutScore(snapshot?.shootoutScore);
+        setEvents(eventData.events ?? []);
+        setConflicts(eventData.conflicts ?? []);
+        setRecords((compositions.compositions ?? []).map(normalizeComposition));
+        setVersion(compositions.matchFactVersion);
+      }
+      setLoaded(true);
     },
-    [applyDraftAction, clock.period, clock.version, confirmedScore, currentClockElapsed, draft, syncFormFromDraft],
+    [matchId],
   );
-
-  const roster = side === 'away' ? rosters.away.players : rosters.home.players;
-  const filteredRoster = useMemo(() => {
-    const keyword = playerSearch.trim();
-    if (!keyword) return roster;
-    return roster.filter((player) => player.name.includes(keyword) || player.number === keyword);
-  }, [playerSearch, roster]);
-
-  // 球球处理切换即时写回草稿：人工话术输入框随 deliveryMode 渲染。
-  const handleFormChange = (patch: Partial<DraftFormState>) => {
-    setForm((current) => ({ ...current, ...patch }));
-    if (patch.mode !== undefined) {
-      applyDraftAction({ type: 'set_field', field: 'deliveryMode', value: patch.mode });
+  useEffect(() => {
+    const controller = new AbortController();
+    active.current = true;
+    setLoaded(false);
+    void refresh(controller.signal).catch((e) => {
+      if (!controller.signal.aborted) setError(String(e));
+    });
+    return () => { active.current = false; controller.abort(); };
+  }, [refresh]);
+  const reload = async (afterWrite = false) => {
+    const request = readSequence.current + 1;
+    try {
+      setError("");
+      await refresh();
+    } catch (e) {
+      if (active.current && request === readSequence.current) setError(`${afterWrite ? '操作已保存；' : ''}状态刷新失败，请刷新比赛状态：${String(e)}`);
     }
   };
-
-  const pickPlayer = (player: RosterPlayer) => {
-    applyDraftAction({
-      type: 'select_player',
-      name: player.name,
-      teamId: side,
-      teamName: side === 'home' ? homeTeam : awayTeam,
-    });
-    setForm((current) => ({ ...current, mainPlayer: player.name }));
+  const acceptResult = (r: CompositionResult) => {
+    if (!active.current || r.matchFactVersion < factWatermark.current) return;
+    ++readSequence.current;
+    factWatermark.current = r.matchFactVersion;
+    setScore(r.snapshot.score);
+    setShootoutScore(r.snapshot.shootoutScore);
+    setVersion(r.matchFactVersion);
+    setRecords((all) => [
+      normalizeComposition(r.composition),
+      ...all.filter((c) => c.id !== r.composition.id),
+    ]);
   };
-
-  // 服务端时钟归一化（响应形状见 match-clock golden）。
-  const applyClockState = useCallback((raw: {
-    period?: string; elapsedSeconds?: number; running?: boolean; anchorAt?: string | null; version?: number;
+  const publish = async (cmd: Command) => {
+    const r = await publishComposition(matchId, cmd);
+    acceptResult(r);
+    if (active.current) void reload(true);
+    return r;
+  };
+  const mutate = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    ++readSequence.current;
+    try {
+      await work();
+    } catch (e) {
+      if (active.current) setError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      if (active.current) setBusy(false);
+    }
+    if (active.current) void reload(true);
+    return true;
+  };
+  const transition = async (c: Composition, mode: string) => {
+    if (!historyReason.trim()) {
+      setError("请填写历史操作原因。");
+      return;
+    }
+    await mutate(async () => {
+      const cmd: Command = {
+        commandId: uid(),
+        expectedRevision: c.revision,
+        expectedMatchFactVersion: version,
+        reason: historyReason.trim(),
+        mode,
+        composition: c,
+      };
+      await previewComposition(matchId, cmd);
+      await publish(cmd);
+    });
+  };
+  const openScore = () => {
+    scoreForm.resetFields();
+    scoreForm.setFieldsValue({ ...score, reason: "" });
+    scorePending.current = undefined;
+    setScoreOpen(true);
+  };
+  const changeScore = async (v: {
+    home: number;
+    away: number;
+    reason: string;
   }) => {
-    setClock({
-      period: raw.period || 'pre_match',
-      elapsedSeconds: Number(raw.elapsedSeconds || 0),
-      running: Boolean(raw.running),
-      anchorAt: raw.anchorAt ?? null,
-      version: Number(raw.version || 0),
-    });
-  }, []);
-
-  const clockAction = async (action: string, fields: Record<string, unknown> = {}) => {
     setBusy(true);
     try {
-      const data = await patchClock(matchId, { action, expectedVersion: Number(clock.version || 0), ...fields });
-      if (data.clock) applyClockState(data.clock);
-    } catch (err) {
-      // 409 版本冲突 = 另一端已校准时钟（双轨并存期的常态）：自动重读恢复，
-      // 不让一次冲突变成连环失效（旧页语义，parity-checklist 22）。
-      if (err instanceof ApiError && err.status === 409) {
-        try {
-          const fresh = await loadClock(matchId);
-          if (fresh.clock) applyClockState(fresh.clock);
-          messageApi.warning('时钟已被另一端校准，已自动同步');
-        } catch (reloadErr) {
-          messageApi.error(reloadErr instanceof Error ? reloadErr.message : String(reloadErr));
-        }
-        return;
+      if (!Number.isInteger(v.home) || !Number.isInteger(v.away) || v.home < 0 || v.away < 0) throw new Error('比分须为非负整数');
+      const key = JSON.stringify(v);
+      if (v.home === score.home && v.away === score.away && (!scorePending.current || scorePendingKey.current !== key)) throw new Error('目标比分必须与当前公开比分不同');
+      let cmd = scorePending.current;
+      if (!cmd || scorePendingKey.current !== key) {
+        const c = createComposition(
+          matchId,
+          clock.period,
+          timeText(elapsedClockSeconds(clock, Date.now())),
+        );
+        c.title = "比分校准";
+        c.description = `比分更正：${score.home}–${score.away} → ${v.home}–${v.away}`;
+        c.sourceDetail = '人工比分校准';
+        c.response.mode = "facts_only";
+        const o = newOutcome("score_calibration", "home", score);
+        o.ruling = "valid";
+        o.verification = "confirmed";
+        o.source = "人工核对";
+        o.calibration = {
+          before: score,
+          after: { home: v.home, away: v.away },
+          reason: v.reason.trim(),
+        };
+        c.outcomes = [o];
+        cmd = {
+          commandId: uid(),
+          expectedRevision: 0,
+          expectedMatchFactVersion: version,
+          mode: "publish",
+          reason: v.reason.trim(),
+          composition: c,
+        };
+        scorePending.current = cmd;
+        scorePendingKey.current=key;
       }
-      messageApi.error(err instanceof Error ? err.message : String(err));
+      await previewComposition(matchId, cmd);
+      await publish(cmd);
+      scorePending.current = undefined;
+      setScoreOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
-
-  const clearDraft = () => {
-    const next = createDraft({
-      matchId,
-      occurredPeriod: clock.period,
-      occurredSeconds: currentClockElapsed(),
-      capturedClockVersion: Number(clock.version || 0),
-    });
-    setDraft(next);
-    syncFormFromDraft(next);
-    setCorrectingId('');
-  };
-
-  const submitDraft = async (factStatus: 'confirmed' | 'pending') => {
-    // 表单→草稿合并（含 captureDraftFromForm 静默丢失防护）在纯 module。
-    const working = mergedDraftForSubmit({ draft, form, factStatus, fallbackSide: side, homeTeam, awayTeam });
-    setBusy(true);
-    try {
-      const payload = toEventPayload(working, { score: confirmedScore, homeTeam, awayTeam });
-      const publishesRelatedFact = ['var_result', 'goal_cancelled'].includes(working.eventType || '');
-      const result = correctingId && !publishesRelatedFact
-        ? await correctEvent(matchId, correctingId, payload)
-        : await publishEvent(matchId, payload);
-      if (result.snapshot?.score) {
-        setConfirmedScore({ home: Number(result.snapshot.score.home || 0), away: Number(result.snapshot.score.away || 0) });
-      }
-      messageApi.success(factStatus === 'pending' ? '已暂存候选' : '已确认并发送给球球');
-      setCorrectingId('');
-      clearDraft();
-      await refreshTimeline();
-    } catch (err) {
-      messageApi.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const loadEventIntoDraft = (event: DirectorEventRow) => {
-    setCorrectingId(event.id || '');
-    // 事件行→草稿装载（__quiet__ 解码、provisional→pending）在纯 module。
-    const loaded = draftFromEvent({ event, matchId, clock });
-    setDraft(loaded);
-    syncFormFromDraft(loaded);
-    messageApi.info('事件已拉回草稿，修改后确认会以更正发布');
-  };
-
-  const transition = async (event: DirectorEventRow, action: string) => {
-    if (!event.factId) return;
-    setBusy(true);
-    try {
-      await factTransition(matchId, event.factId, action);
-      messageApi.success(`事实已${action === 'confirm' ? '确认' : '撤销'}`);
-      await refreshTimeline();
-    } catch (err) {
-      messageApi.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const resolve = async (conflict: DirectorConflict, chosenFactId: string) => {
-    setBusy(true);
-    try {
-      // 老页面请求形状：selectedFactIds 数组（保留已采用 + 新选候选），
-      // chosenFactId 为本次裁决的候选。
-      const kept = (conflict.members || [])
-        .filter((member) => member.role === 'accepted' && member.factId !== chosenFactId)
-        .map((member) => member.factId);
-      await resolveConflict(matchId, conflict.id, {
-        selectedFactIds: [...kept, chosenFactId],
-        reason: '导演裁决采用该事实',
-      });
-      messageApi.success('事实选择已生效');
-      await refreshTimeline();
-    } catch (err) {
-      messageApi.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const rosterSideTeam = side === 'home' ? homeTeam : awayTeam;
-
+  const typedIds = new Set(
+    records.flatMap((c) =>
+      [
+        ...c.outcomes,
+        ...c.substitutions,
+        ...c.tacticalStates,
+        ...c.shootoutKicks,
+      ].map((o) => o.factId),
+    ),
+  );
   return (
-    <div>
-      {!matchId ? <Alert type="warning" showIcon message="缺少比赛 ID" style={{ marginBottom: 12 }} /> : null}
-
-      {/* 比分 + 主时钟条 */}
-      <Card data-testid="director-scorebar" style={{ border: '1px solid #253142', marginBottom: 12 }} styles={{ body: { padding: 12 } }}>
-        <Row align="middle" gutter={12}>
-          <Col span={7} style={{ textAlign: 'right' }}>
-            <Text strong style={{ fontSize: 18 }}>{homeTeam || '主队'}</Text>
-          </Col>
-          <Col span={4} style={{ textAlign: 'center' }}>
-            <Space size={4} align="baseline">
-              <span style={{ fontSize: 26, fontWeight: 700 }}>{confirmedScore.home}</span>
-              <Text type="secondary">-</Text>
-              <span style={{ fontSize: 26, fontWeight: 700 }}>{confirmedScore.away}</span>
-            </Space>
-          </Col>
-          <Col span={7}>
-            <Text strong style={{ fontSize: 18 }}>{awayTeam || '客队'}</Text>
-          </Col>
-          <Col span={6} style={{ textAlign: 'right' }}>
-            <Space wrap size={4}>
-              <Tag data-testid="director-clock">{clock.running ? '▶' : '⏸'} {formatClock(currentClockElapsed())}</Tag>
-              <Select
-                size="small"
-                aria-label="比赛阶段"
-                value={clock.period || 'pre_match'}
-                style={{ minWidth: 90 }}
-                onChange={(value) => clockAction('set', { period: value })}
-                options={['pre_match', 'first_half', 'halftime', 'second_half', 'fulltime'].map((value) => ({ value, label: value }))}
-              />
-              <Button size="small" disabled={busy} onClick={() => clockAction(clock.running ? 'pause' : 'start')}>
-                {clock.running ? '暂停' : '开始'}
-              </Button>
-              <Button size="small" disabled={busy} onClick={() => clockAction('adjust', { deltaSeconds: -10 })}>
-                -10秒
-              </Button>
-              <Button size="small" disabled={busy} onClick={() => clockAction('adjust', { deltaSeconds: 10 })}>
-                +10秒
-              </Button>
-              <Tag>版本 {clock.version}</Tag>
-            </Space>
-          </Col>
-        </Row>
-      </Card>
-
-      <Row gutter={[12, 12]}>
-        <Col span={7}>
-          <Space direction="vertical" style={{ width: '100%' }} size={12}>
-            <Card title="球员选择" style={{ border: '1px solid #253142' }} styles={{ body: { padding: 12 } }}>
-              <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                <Segmented
-                  value={side}
-                  onChange={(value) => setSide(value as 'home' | 'away')}
-                  options={[
-                    { value: 'home', label: `主队 ${homeTeam}` },
-                    { value: 'away', label: `客队 ${awayTeam}` },
-                  ]}
-                />
-                <Input
-                  aria-label="搜索球员"
-                  placeholder="搜索号码或姓名"
-                  value={playerSearch}
-                  onChange={(event) => setPlayerSearch(event.target.value)}
-                  allowClear
-                />
-                <Space wrap size={4}>
-                  {filteredRoster.map((player) => (
-                    <Button
-                      key={`${player.number}-${player.name}`}
-                      size="small"
-                      type={form.mainPlayer === player.name ? 'primary' : 'default'}
-                      disabled={busy}
-                      data-testid={`roster-${player.name}`}
-                      onClick={() => pickPlayer(player)}
-                    >
-                      {player.number ? `${player.number} ` : ''}
-                      {player.name}
-                    </Button>
-                  ))}
-                  {!filteredRoster.length ? <Text type="secondary">名单为空：先在赛前配置保存阵容</Text> : null}
-                </Space>
-              </Space>
-            </Card>
-            <BehaviorBar onSelectEvent={applyPreset} disabled={busy} />
-          </Space>
-        </Col>
-
-        <Col span={9}>
-          <Space direction="vertical" style={{ width: '100%' }} size={12}>
-            <DraftCard
-              draft={draft}
-              form={form}
-              onFormChange={handleFormChange}
-              homeTeam={homeTeam}
-              awayTeam={awayTeam}
-              confirmedScore={confirmedScore}
-              correctingId={correctingId}
-              busy={busy}
-              onSubmit={submitDraft}
-              onClear={clearDraft}
-            />
-            <VoiceDraft
-              matchId={matchId}
-              draft={draft}
-              clock={{
-                period: clock.period,
-                elapsedSeconds: currentClockElapsed(),
-                capturedClockVersion: Number(clock.version || 0),
-              }}
-              busy={busy}
-              onDraftApplied={(next) => setDraft(next)}
-              onPublished={(snapshot) => {
-                if (snapshot?.score) {
-                  setConfirmedScore({ home: Number(snapshot.score.home || 0), away: Number(snapshot.score.away || 0) });
-                }
-                clearDraft();
-                void refreshTimeline();
-              }}
-            />
-          </Space>
-        </Col>
-
-        <Col span={8}>
-          <FactTimeline
-            events={events}
-            conflicts={conflicts}
-            busy={busy}
-            onCorrect={loadEventIntoDraft}
-            onFactTransition={transition}
-            onResolveConflict={resolve}
+    <div className="director-page">
+      <nav className="director-page-nav">
+        <div className="director-brand"><strong>球球 · 导演台</strong><span>完整事件编排</span></div>
+        <div className="director-nav-links">
+          <button onClick={() => setPanel('settings')}>
+            比赛设置／阵容／数据源
+          </button>{" "}
+          <button onClick={() => setPanel('users')}>本场用户</button>
+          <Link to={`/console/citations?matchId=${encodeURIComponent(matchId)}`}>本场问答回放</Link>
+          <button onClick={() => void reload()}>刷新比赛状态</button>
+          <Link className="director-return-console" to="/console">← 返回运营台</Link>
+        </div>
+      </nav>
+      <Drawer title={panel === 'settings' ? '比赛设置／阵容／数据源' : '本场用户'} open={panel !== null} onClose={() => setPanel(null)} size="large" destroyOnHidden>
+        {panel === 'settings' ? <MatchSettings matchId={matchId} /> : panel === 'users' ? <MatchUsers matchId={matchId} /> : null}
+      </Drawer>
+      {error && (
+        <p role="alert" className="director-error">
+          {error}
+        </p>
+      )}
+      <MatchControlBar
+		matchId={matchId}
+        clock={clock}
+        score={score}
+        shootoutScore={shootoutScore}
+        homeTeam={teams.home}
+        awayTeam={teams.away}
+        onScore={openScore}
+        onCommand={async (cmd) => {
+          ++readSequence.current;
+          try {
+            const r = await patchClock(matchId, cmd);
+            if (active.current && r.clock.version >= clockWatermark.current) {
+              ++readSequence.current;
+              clockWatermark.current = r.clock.version;
+              setClock(r.clock);
+              void reload(true);
+            }
+          } catch (e) {
+            void reload();
+            throw e;
+          }
+        }}
+      />
+      {editing && (
+        <p>
+          正在更正历史完整事件；新事件草稿保存在本机。
+          <button
+            onClick={() => {
+              setEditing(undefined);
+              setEditorKey((x) => x + 1);
+            }}
+          >
+            返回新事件草稿
+          </button>
+        </p>
+      )}
+      {loaded && (
+        <EventComposer
+          key={`${matchId}:${editing?.id ?? "new"}:${editorKey}`}
+          initial={
+            editing ??
+            createComposition(
+              matchId,
+              clock.period,
+              timeText(elapsedClockSeconds(clock, Date.now())),
+            )
+          }
+          matchFactVersion={version}
+          homeTeam={teams.home}
+          awayTeam={teams.away}
+          rosters={rosters}
+          operatorId={editing ? `${operator}:revision:${editing.id}` : operator}
+          score={score}
+          clock={clock}
+          onPreview={(cmd) => previewComposition(matchId, cmd)}
+          onPublish={async cmd=>{const r=await publish(cmd);if(editing){setEditing(undefined);setEditorKey(x=>x+1);}return r;}}
+          onReload={async id=>{const result=await listCompositions(matchId);if(!active.current || result.matchFactVersion<factWatermark.current)throw new Error('读取结果已过期，请重新读取服务器版本。');++readSequence.current;factWatermark.current=result.matchFactVersion;setVersion(result.matchFactVersion);setRecords(result.compositions.map(normalizeComposition));return {composition:result.compositions.find(c=>c.id===id),matchFactVersion:result.matchFactVersion};}}
+        />
+      )}
+      <section className="composition-history" aria-label="完整事件历史">
+        <div className="composer-section-head"><h2>实时时间线</h2><span className="composer-muted">完整事件历史 · 候选确认 · 冲突裁决 · 更正记录</span></div>
+        <Field title="确认／撤销原因">
+          <input
+            value={historyReason}
+            onChange={(e) => setHistoryReason(e.target.value)}
           />
-          <Card style={{ border: '1px solid #253142', marginTop: 12 }} styles={{ body: { padding: 12 } }}>
-            <Space wrap size={4}>
-              <Tag>侧：{side === 'home' ? rosterSideTeam : awayTeam}</Tag>
-              <Text type="secondary">matchId: {matchId}</Text>
-              <Button size="small" onClick={() => void refreshAll()}>
-                刷新比赛状态
-              </Button>
-            </Space>
-          </Card>
-        </Col>
-      </Row>
+        </Field>
+        {!records.length && (
+          <p>新编排发布后显示在这里；既有事实保留在下方时间线。</p>
+        )}
+        {records.map((c) => (
+          <details key={c.id}>
+            <summary>
+              {c.clock} · {c.title || c.description || "完整事件"} ·{" "}
+              {c.status === "candidate"
+                ? "候选"
+                : c.status === "revoked"
+                  ? "已撤销"
+                  : "已发布"}{" "}
+              · v{c.revision}
+            </summary>
+            <p>{c.description}</p>
+            <p>
+              {c.actions.length} 个动作 · {c.outcomes.length} 项结果 · 强度{" "}
+              {c.response.intensity} · {historyLabel(c.response.mode)}
+            </p>
+            {c.actions.map((a) => (
+              <p key={a.id}>
+                {a.teamId === "home" ? teams.home : teams.away}：
+                {a.actors.map((p) => p.name || ({ unknown: '球员待定', known: '已确认球员', none: '无人', not_applicable: '不适用' }[p.state])).join("、")} · {actionLabel(a.kind)} ·{" "}
+                {actionResultLabel(a.kind, a.result.main)}
+                {a.targetActionId ? ` → 动作 ${c.actions.findIndex(other => other.id === a.targetActionId) + 1}` : ""}
+              </p>
+            ))}
+            {c.outcomes.map((o) => (
+              <p key={o.id}>
+                结果 {outcomeLabel(o.kind)} · 判定 {historyLabel(o.ruling)} · 复核 {historyLabel(o.review)} ·{" "}
+                {historyLabel(o.verification)} · 事实编号 {o.factId || '待生成'}
+              </p>
+            ))}
+            <div className="composer-buttons">
+              <button
+                disabled={busy}
+                onClick={() => {
+                  setEditing(c);
+                  setEditorKey((x) => x + 1);
+                }}
+              >
+                拉回更正
+              </button>
+              {c.status === "candidate" && (
+                <button
+                  disabled={busy}
+                  onClick={() => void transition(c, "publish")}
+                >
+                  确认完整事件
+                </button>
+              )}
+              {c.status !== "revoked" && (
+                <button
+                  disabled={busy}
+                  onClick={() => void transition(c, "revoke")}
+                >
+                  撤销完整事件
+                </button>
+              )}
+            </div>
+            <details>
+              <summary>完整内容与当前版本</summary>
+              <pre>{JSON.stringify(c, null, 2)}</pre>
+            </details>
+            <button onClick={()=>void listCompositionRevisions(matchId,c.id).then(r=>{if(active.current)setRevisions(all=>({...all,[c.id]:r.revisions}));}).catch(e=>{if(active.current)setError(String(e));})}>读取修订历史</button>
+            {revisions[c.id]?.map(v=><details key={v.revision}><summary>修订版本 v{v.revision} · {v.updatedAt}</summary><p>{v.description}</p><pre>{JSON.stringify(v,null,2)}</pre></details>)}
+          </details>
+        ))}
+      </section>
+      <FactTimeline
+        events={events.filter((e) => !typedIds.has(e.factId))}
+        conflicts={conflicts}
+        busy={busy}
+        onCorrect={setLegacy}
+        onFactTransition={(e, a) =>
+          void mutate(() => factTransition(matchId, e.factId!, a))
+        }
+        onResolveConflict={(c, id) =>
+          void mutate(() =>
+            resolveConflict(matchId, c.id, {
+              selectedFactIds: [
+                ...(c.members ?? [])
+                  .filter((m) => m.role === "accepted" && m.factId !== id)
+                  .map((m) => m.factId),
+                id,
+              ],
+              reason: historyReason || "导演裁决采用该事实",
+            }),
+          )
+        }
+      />
+      <Modal
+        title="修改比分"
+        open={scoreOpen}
+        onCancel={() => setScoreOpen(false)}
+        onOk={() => scoreForm.submit()}
+        confirmLoading={busy}
+        okText="确认更正"
+        cancelText="取消"
+        destroyOnHidden
+      >
+        <p>
+          当前 {score.home}–{score.away}。保存校准记录，保留正在编排的草稿。
+        </p>
+        <Form
+          form={scoreForm}
+          layout="vertical"
+          onFinish={(v) => void changeScore(v)}
+        >
+          <Form.Item name="home" label="主队比分" rules={[{ required: true, message: '请填写主队比分' }, { type: 'integer', min: 0, message: '比分须为非负整数' }]}>
+            <InputNumber changeOnBlur={false} />
+          </Form.Item>
+          <Form.Item name="away" label="客队比分" rules={[{ required: true, message: '请填写客队比分' }, { type: 'integer', min: 0, message: '比分须为非负整数' }]}>
+            <InputNumber changeOnBlur={false} />
+          </Form.Item>
+          <Form.Item
+            name="reason"
+            label="更正原因"
+            rules={[
+              { required: true, whitespace: true, message: "请填写更正原因" },
+            ]}
+          >
+            <Input.TextArea />
+          </Form.Item>
+        </Form>
+      </Modal>
+      {legacy && <LegacyEventEditor key={legacy.id} event={legacy} matchId={matchId} clock={clock} score={score} teams={teams} rosters={rosters} busy={busy} onCancel={() => setLegacy(undefined)} onSave={async payload => {
+        if (await mutate(() => correctEvent(matchId, legacy.id, payload))) setLegacy(undefined);
+      }} />}
     </div>
   );
 }

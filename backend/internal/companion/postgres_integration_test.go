@@ -2,10 +2,15 @@ package companion
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qiuqiu/internal/matchstate"
 	"qiuqiu/internal/observation"
@@ -281,6 +286,7 @@ func TestPostgresAttachVoiceStagesIntegration(t *testing.T) {
 	if databaseURL == "" {
 		t.Skip("DATABASE_URL not set")
 	}
+	databaseURL = companionMigrationDatabase(t, databaseURL)
 
 	ctx := context.Background()
 	traces, err := OpenPostgresTraceWriter(ctx, databaseURL)
@@ -310,7 +316,7 @@ func TestPostgresAttachVoiceStagesIntegration(t *testing.T) {
 	}
 	traceID := tracesInMatch[0].ID
 	if err := agent.AttachVoiceStages(ctx, matchID, traceID, VoiceObservationPatch{
-		Stages: map[string]int{"speech_received": 0, "asr_final": 320},
+		Stages:       map[string]int{"speech_received": 0, "asr_final": 320},
 		TurnDecision: &VoiceTurnDecision{Source: "model", QueryLatencyMS: 41},
 	}); err != nil {
 		t.Fatalf("attach 1: %v", err)
@@ -343,4 +349,35 @@ func TestPostgresAttachVoiceStagesIntegration(t *testing.T) {
 	if _, ok := interface{}(traces).(VoiceAttacher); !ok {
 		t.Fatal("PostgresTraceWriter must satisfy VoiceAttacher (atomic jsonb path)")
 	}
+}
+
+func companionMigrationDatabase(t *testing.T, databaseURL string) string {
+	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	schema := fmt.Sprintf("companion_migration_%d", time.Now().UnixNano())
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+quotedSchema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, "DROP SCHEMA "+quotedSchema+" CASCADE"); err != nil {
+			t.Errorf("drop isolated companion schema: %v", err)
+		}
+	})
+	if strings.HasPrefix(databaseURL, "postgres://") || strings.HasPrefix(databaseURL, "postgresql://") {
+		connectionURL, err := url.Parse(databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := connectionURL.Query()
+		query.Set("search_path", schema)
+		connectionURL.RawQuery = query.Encode()
+		return connectionURL.String()
+	}
+	return databaseURL + " search_path=" + schema
 }

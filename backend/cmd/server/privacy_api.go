@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -78,9 +77,6 @@ func handlePrivacyAPI(manager *auth.Manager, cfg *config.Config, service *privac
 				http.Error(w, "privacy deletion unavailable", http.StatusInternalServerError)
 				return
 			}
-			go func(userID string) {
-				_ = service.ProcessDeletion(context.Background(), userID)
-			}(claims.Subject)
 			writeJSON(w, http.StatusAccepted, map[string]any{"jobId": status.JobID, "status": status.Status})
 		default:
 			http.NotFound(w, r)

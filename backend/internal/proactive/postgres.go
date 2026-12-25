@@ -50,7 +50,7 @@ RETURNING id`, reminder.UserID, reminder.MatchID, reminder.HomeTeam, reminder.Aw
 
 func (s *PostgresStore) PendingForUser(ctx context.Context, userID string) ([]Reminder, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, status, deliver_at, expire_at, created_at
+SELECT id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, kind, status, deliver_at, expire_at, created_at
 FROM proactive_reminders
 WHERE user_id = $1 AND status = 'pending'
 ORDER BY deliver_at`, userID)
@@ -63,7 +63,7 @@ ORDER BY deliver_at`, userID)
 
 func (s *PostgresStore) DuePending(ctx context.Context, now time.Time) ([]Reminder, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, status, deliver_at, expire_at, created_at
+SELECT id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, kind, status, deliver_at, expire_at, created_at
 FROM proactive_reminders
 WHERE status = 'pending' AND deliver_at <= $1 AND expire_at > $1`, now)
 	if err != nil {
@@ -90,7 +90,7 @@ func (s *PostgresStore) SweepSuppressed(ctx context.Context, now time.Time) ([]R
 	rows, err := s.pool.Query(ctx, `
 UPDATE proactive_reminders SET status = 'suppressed'
 WHERE status = 'pending' AND expire_at <= $1
-RETURNING id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, status, deliver_at, expire_at, created_at`, now)
+RETURNING id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, kind, status, deliver_at, expire_at, created_at`, now)
 	if err != nil {
 		return nil, fmt.Errorf("reminder sweep: %w", err)
 	}
@@ -150,7 +150,7 @@ WHERE status = 'active' ORDER BY created_at`)
 // 历史键也要能挡住重复展开）。
 func (s *PostgresStore) AllForUser(ctx context.Context, userID string) ([]Reminder, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, status, deliver_at, expire_at, created_at
+SELECT id, user_id, match_id, home_team, away_team, kickoff_at, lead_minutes, timezone, subscription_id, kind, status, deliver_at, expire_at, created_at
 FROM proactive_reminders WHERE user_id = $1 ORDER BY deliver_at`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("reminder all query: %w", err)

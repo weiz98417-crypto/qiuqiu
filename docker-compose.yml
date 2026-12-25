@@ -3,6 +3,10 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+        PUB_HOSTED_URL: ${PUB_HOSTED_URL:-https://pub.dev}
+        FLUTTER_STORAGE_BASE_URL: ${FLUTTER_STORAGE_BASE_URL:-https://storage.googleapis.com}
     ports:
       - "${PORT:-8080}:8080"
     environment:
@@ -14,11 +18,21 @@ services:
       - SESSION_SIGNING_KEY=${SESSION_SIGNING_KEY:?SESSION_SIGNING_KEY is required}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?ALLOWED_ORIGINS is required}
       - DATABASE_URL=postgres://qiuqiu:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/qiuqiu?sslmode=disable
+      - QIUQIU_JWT_SECRET=${QIUQIU_JWT_SECRET:?QIUQIU_JWT_SECRET is required}
+      - QIUQIU_BOOTSTRAP_OPERATOR=${QIUQIU_BOOTSTRAP_OPERATOR:-}
+      - KNOWLEDGE_DIR=/app/backend/knowledge
+      - QIUQIU_DELETION_REGISTRY_DIR=/app/deletion-registry
+      - EMBEDDING_BASE_URL=${EMBEDDING_BASE_URL:-}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-bge-m3}
       - REDIS_ADDR=redis:6379
       - MIMO_API_KEY=${MIMO_API_KEY:?MIMO_API_KEY is required}
       - MIMO_BASE_URL=${MIMO_BASE_URL:-https://api.xiaomimimo.com/v1}
       - MIMO_MODEL=${MIMO_MODEL:-mimo-v2.5-pro}
       - MIMO_VOICE=${MIMO_VOICE:-冰糖}
+      - QIUQIU_TTS_LOCAL_URL=${QIUQIU_TTS_LOCAL_URL:-}
+      - QIUQIU_TTS_LOCAL_MODEL=${QIUQIU_TTS_LOCAL_MODEL:-}
+      - QIUQIU_TTS_LOCAL_VOICE=${QIUQIU_TTS_LOCAL_VOICE:-}
+      - QIUQIU_TTS_LOCAL_PROBE_SECONDS=${QIUQIU_TTS_LOCAL_PROBE_SECONDS:-30}
       - COMPANION_REALIZER_TIMEOUT_MS=${COMPANION_REALIZER_TIMEOUT_MS:-5000}
       - APISPORTS_API_KEY=${APISPORTS_API_KEY:-}
       - APISPORTS_BASE_URL=${APISPORTS_BASE_URL:-https://v3.football.api-sports.io}
@@ -41,9 +55,11 @@ services:
       - QIUQIU_USER_AFFECT_URL=${QIUQIU_USER_AFFECT_URL:-}
       - QIUQIU_USER_AFFECT_TIMEOUT_MS=${QIUQIU_USER_AFFECT_TIMEOUT_MS:-2000}
       - QIUQIU_USER_AFFECT_MIN_CONFIDENCE=${QIUQIU_USER_AFFECT_MIN_CONFIDENCE:-0.55}
-      - MEMOBASE_URL=${MEMOBASE_URL:-http://memobase:8000}
+      - MEMOBASE_URL=${MEMOBASE_URL-http://memobase:8000}
       - MEMOBASE_TOKEN=${MEMOBASE_TOKEN:-secret}
       - MEMOBASE_EXTRACTION_TIMEOUT_MS=${MEMOBASE_EXTRACTION_TIMEOUT_MS:-10000}
+    volumes:
+      - deletion_registry:/app/deletion-registry
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,6 +68,12 @@ services:
       memobase:
         condition: service_started
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/ready"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
   postgres:
     image: pgvector/pgvector:pg16
@@ -78,12 +100,16 @@ services:
   # append-only fact source; Memobase never sees Match Facts writes.
   # Extraction LLM reuses the backend adapter credentials (MIMO_*).
   memobase:
-    image: ghcr.io/memodb-io/memobase:latest
+    image: qiuqiu-memobase:0.0.42-erasure-v1
+    build:
+      context: ./deploy/memobase
+      dockerfile: Dockerfile
     environment:
       - DATABASE_URL=postgresql://memobase:${MEMOBASE_POSTGRES_PASSWORD:?MEMOBASE_POSTGRES_PASSWORD is required}@memobase-postgres:5432/memobase
       - REDIS_URL=redis://memobase-redis:6379/0
       - ACCESS_TOKEN=${MEMOBASE_TOKEN:-secret}
       - PROJECT_ID=qiuqiu
+      - QIUQIU_PRIVACY_DRAIN_TIMEOUT=${MEMOBASE_PRIVACY_DRAIN_TIMEOUT_SECONDS:-75}
       - MEMOBASE_LLM_API_KEY=${MIMO_API_KEY:?MIMO_API_KEY is required}
       - MEMOBASE_LLM_BASE_URL=${MIMO_BASE_URL:-https://api.xiaomimimo.com/v1}
       - MEMOBASE_BEST_LLM_MODEL=${MIMO_MODEL:-mimo-v2.5-pro}
@@ -110,7 +136,7 @@ services:
 
   # Dedicated storage for Memobase only — never shared with QiuQiu's pg/redis.
   memobase-postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       - POSTGRES_DB=memobase
       - POSTGRES_USER=memobase
@@ -217,3 +243,4 @@ volumes:
   redis_data:
   postgres_data:
   memobase_postgres_data:
+  deletion_registry:

@@ -1,14 +1,19 @@
 import { useMemo, useState } from 'react';
-import { Alert, Button, Card, Col, Form, Input, Row, Select, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, Select, Space, Tag, Typography } from 'antd';
 import type { Draft } from './event-model';
 import { eventDefinitions, validateDraft } from './event-model';
-import type { DraftFormState } from './draft-form';
+import { mergedDraftForSubmit, type DraftFormState } from './draft-form';
 import { directorTemplates } from './templates';
+import './DraftCard.css';
 
 // 表单状态形状住在纯 module draft-form（映射逻辑与形状同源），这里再导出。
 export type { DraftFormState };
 
 const { Text } = Typography;
+
+const SELECT_STYLES = {
+  popup: { root: { minWidth: 200, maxWidth: 'calc(100vw - 32px)' } },
+};
 
 const ACTION_OPTIONS = [
   { value: '', label: '自动' },
@@ -43,6 +48,7 @@ interface DraftCardProps {
   draft: Draft;
   form: DraftFormState;
   onFormChange: (patch: Partial<DraftFormState>) => void;
+  onSelectEvent?: (eventType: string) => void;
   homeTeam: string;
   awayTeam: string;
   confirmedScore: { home: number; away: number };
@@ -59,6 +65,7 @@ export default function DraftCard({
   draft,
   form,
   onFormChange,
+  onSelectEvent,
   homeTeam,
   awayTeam,
   confirmedScore,
@@ -69,7 +76,14 @@ export default function DraftCard({
 }: DraftCardProps) {
   const [templateSearch, setTemplateSearch] = useState('');
   const definition = draft.eventType ? eventDefinitions[draft.eventType] : null;
-  const validation = useMemo(() => validateDraft(draft), [draft]);
+  const validation = useMemo(() => validateDraft(mergedDraftForSubmit({
+    draft,
+    form,
+    factStatus: form.factStatus === 'pending' ? 'pending' : 'confirmed',
+    fallbackSide: draft.teamId === 'away' ? 'away' : 'home',
+    homeTeam,
+    awayTeam,
+  })), [draft, form, homeTeam, awayTeam]);
   const isScoreCorrection = draft.eventType === 'score_correction';
   const showCorrectionReason = Boolean(draft.revisionOf) || isScoreCorrection;
   const showProactive = draft.deliveryMode === 'manual';
@@ -82,7 +96,7 @@ export default function DraftCard({
 
   const preview = `${homeTeam || '主队'} ${confirmedScore.home}-${confirmedScore.away} ${awayTeam || '客队'}\n${
     draft.eventType ? `${definition?.label ?? draft.eventType} · ${form.occurredClock} · ${form.factStatus}` : '尚未选择行为'
-  }\n${draft.description || form.description || '（描述待填）'}`;
+  }\n${form.description || '（描述待填）'}`;
 
   return (
     <Card
@@ -97,7 +111,7 @@ export default function DraftCard({
       }
       style={{ border: '1px solid #253142' }}
     >
-      <Space direction="vertical" style={{ width: '100%' }} size="small">
+      <Form component="div" layout="vertical" className="director-draft-form">
         <Space wrap size="small">
           <Tag color="blue">{definition ? definition.label : '未选行为'}</Tag>
           <Text type="secondary">参与人：{draft.primaryParticipant?.name || '未选'}</Text>
@@ -109,7 +123,7 @@ export default function DraftCard({
             type="warning"
             showIcon
             data-testid="draft-errors"
-            message={validation.errors[0]}
+            title={validation.errors[0]}
             description={
               validation.errors.length > 1 ? (
                 <ul style={{ margin: 0, paddingLeft: 18 }}>
@@ -121,72 +135,81 @@ export default function DraftCard({
             }
           />
         ) : (
-          <Alert type="success" showIcon message="草稿就绪，可发送" />
+          <Alert type="success" showIcon title="草稿就绪，可发送" />
         )}
 
-        <Row gutter={[8, 8]}>
-          <Col span={8}>
-            <Form.Item label="主参与人" style={{ marginBottom: 0 }}>
-              <Input
-                aria-label="主参与人"
-                value={form.mainPlayer}
-                placeholder="从左侧选择球员"
-                onChange={(event) => onFormChange({ mainPlayer: event.target.value })}
-              />
-            </Form.Item>
-          </Col>
-          <Col span={6}>
-            <Form.Item label="事件时间" style={{ marginBottom: 0 }}>
-              <Input
-                aria-label="事件时间"
-                value={form.occurredClock}
-                inputMode="numeric"
-                onChange={(event) => onFormChange({ occurredClock: event.target.value })}
-              />
-            </Form.Item>
-          </Col>
-          <Col span={5}>
-            <Form.Item label="强度" style={{ marginBottom: 0 }}>
-              <Select
-                aria-label="强度"
-                options={INTENSITY_OPTIONS}
-                value={form.intensity}
-                onChange={(value) => onFormChange({ intensity: value })}
-              />
-            </Form.Item>
-          </Col>
-          <Col span={5}>
-            <Form.Item label="事实状态" style={{ marginBottom: 0 }}>
-              <Select
-                aria-label="事实状态"
-                options={FACT_STATUS_OPTIONS}
-                value={form.factStatus}
-                onChange={(value) => onFormChange({ factStatus: value })}
-              />
-            </Form.Item>
-          </Col>
-          <Col span={6}>
-            <Form.Item label="推荐动作" style={{ marginBottom: 0 }}>
-              <Select
-                aria-label="推荐动作"
-                options={ACTION_OPTIONS}
-                value={form.action}
-                onChange={(value) => onFormChange({ action: value })}
-              />
-            </Form.Item>
-          </Col>
-          <Col span={8}>
-            <Form.Item label="球球处理" style={{ marginBottom: 0 }}>
-              <Select
-                data-testid={"draft-mode-select"}
-                aria-label="球球处理"
-                options={MODE_OPTIONS}
-                value={form.mode}
-                onChange={(value) => onFormChange({ mode: value })}
-              />
-            </Form.Item>
-          </Col>
-        </Row>
+        <div className="director-draft-fields">
+          {onSelectEvent && <Form.Item label="比赛行为" required style={{ marginBottom: 0 }}>
+            <Select
+              aria-label="比赛行为"
+              placeholder="请选择比赛行为"
+              value={draft.eventType || undefined}
+              options={Object.entries(eventDefinitions).map(([value, item]) => ({ value, label: item.label }))}
+              onChange={onSelectEvent}
+              disabled={busy}
+              showSearch={{ optionFilterProp: 'label' }}
+              popupMatchSelectWidth={false}
+              styles={SELECT_STYLES}
+            />
+          </Form.Item>}
+          <Form.Item label="主参与人" style={{ marginBottom: 0 }}>
+            <Input
+              aria-label="主参与人"
+              value={form.mainPlayer}
+              placeholder="从左侧选择球员"
+              onChange={(event) => onFormChange({ mainPlayer: event.target.value })}
+            />
+          </Form.Item>
+          <Form.Item label="事件时间" style={{ marginBottom: 0 }}>
+            <Input
+              aria-label="事件时间"
+              value={form.occurredClock}
+              inputMode="numeric"
+              onChange={(event) => onFormChange({ occurredClock: event.target.value })}
+            />
+          </Form.Item>
+          <Form.Item label="强度" style={{ marginBottom: 0 }}>
+            <Select
+              aria-label="强度"
+              popupMatchSelectWidth={false}
+              styles={SELECT_STYLES}
+              options={INTENSITY_OPTIONS}
+              value={form.intensity}
+              onChange={(value) => onFormChange({ intensity: value })}
+            />
+          </Form.Item>
+          <Form.Item label="事实状态" style={{ marginBottom: 0 }}>
+            <Select
+              aria-label="事实状态"
+              popupMatchSelectWidth={false}
+              styles={SELECT_STYLES}
+              options={FACT_STATUS_OPTIONS}
+              value={form.factStatus}
+              onChange={(value) => onFormChange({ factStatus: value })}
+            />
+          </Form.Item>
+          <Form.Item label="推荐动作" style={{ marginBottom: 0 }}>
+            <Select
+              aria-label="推荐动作"
+              popupMatchSelectWidth={false}
+              styles={SELECT_STYLES}
+              options={ACTION_OPTIONS}
+              value={form.action}
+              onChange={(value) => onFormChange({ action: value })}
+            />
+          </Form.Item>
+          <Form.Item label="球球处理" style={{ marginBottom: 0 }}>
+            <Select
+              data-testid={"draft-mode-select"}
+              aria-label="球球处理"
+              popupMatchSelectWidth={false}
+              styles={SELECT_STYLES}
+              options={MODE_OPTIONS}
+              value={form.mode}
+              onChange={(value) => onFormChange({ mode: value })}
+            />
+          </Form.Item>
+        </div>
 
         <Form.Item label="事件描述" style={{ marginBottom: 0 }}>
           <Input.TextArea
@@ -199,30 +222,26 @@ export default function DraftCard({
         </Form.Item>
 
         {isScoreCorrection ? (
-          <Row gutter={8}>
-            <Col span={6}>
-              <Form.Item label="更正后主队比分" style={{ marginBottom: 0 }}>
-                <Input
-                  aria-label="更正后主队比分"
-                  type="number"
-                  min={0}
-                  value={form.scoreHome}
-                  onChange={(event) => onFormChange({ scoreHome: event.target.value })}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
-              <Form.Item label="更正后客队比分" style={{ marginBottom: 0 }}>
-                <Input
-                  aria-label="更正后客队比分"
-                  type="number"
-                  min={0}
-                  value={form.scoreAway}
-                  onChange={(event) => onFormChange({ scoreAway: event.target.value })}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
+          <div className="director-draft-fields">
+            <Form.Item label="更正后主队比分" style={{ marginBottom: 0 }}>
+              <Input
+                aria-label="更正后主队比分"
+                type="number"
+                min={0}
+                value={form.scoreHome}
+                onChange={(event) => onFormChange({ scoreHome: event.target.value })}
+              />
+            </Form.Item>
+            <Form.Item label="更正后客队比分" style={{ marginBottom: 0 }}>
+              <Input
+                aria-label="更正后客队比分"
+                type="number"
+                min={0}
+                value={form.scoreAway}
+                onChange={(event) => onFormChange({ scoreAway: event.target.value })}
+              />
+            </Form.Item>
+          </div>
         ) : null}
 
         {showCorrectionReason ? (
@@ -279,7 +298,7 @@ export default function DraftCard({
           </Space>
         </details>
 
-        <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
+        <Space wrap style={{ width: '100%', justifyContent: 'flex-end' }}>
           <Button data-testid="draft-candidate" disabled={busy} onClick={() => onSubmit('pending')}>
             暂存为候选
           </Button>
@@ -292,7 +311,7 @@ export default function DraftCard({
             确认并发送给球球
           </Button>
         </Space>
-      </Space>
+      </Form>
     </Card>
   );
 }

@@ -1,0 +1,210 @@
+.console-login-shell {
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: #142942;
+  color: #edf4ff;
+}
+
+.console-login-shell::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image:
+    linear-gradient(180deg, rgba(5, 16, 34, 0.22), rgba(5, 16, 34, 0.04) 45%, rgba(5, 16, 34, 0.3)),
+    url('/console/operations-studio.png');
+  background-position: center;
+  background-size: cover;
+}
+
+.console-login-wordmark {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 30px 40px;
+  text-shadow: 0 2px 12px rgba(4, 15, 33, 0.8);
+}
+
+.console-login-brand-light {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f1cc91;
+  box-shadow: 0 0 14px rgba(241, 204, 145, 0.45);
+}
+
+.console-login-brand-name {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+}
+
+.console-login-brand-label {
+  padding-left: 14px;
+  border-left: 1px solid rgba(214, 232, 255, 0.4);
+  font-size: 12px;
+  letter-spacing: 2px;
+  color: #d5e4f8;
+}
+
+.console-login-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 16px 24px 32px;
+}
+
+.console-login-card.ant-card {
+  width: 100%;
+  max-width: 420px;
+  background: rgba(10, 26, 49, 0.84);
+  border: 1px solid rgba(166, 207, 255, 0.4);
+  border-radius: 18px;
+  box-shadow: 0 24px 80px rgba(3, 13, 31, 0.42), inset 0 1px 0 rgba(224, 240, 255, 0.12);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+.console-login-card .ant-card-body {
+  padding: 32px 34px 20px;
+}
+
+.console-login-card-heading {
+  margin-bottom: 28px;
+}
+
+.console-login-card .console-login-eyebrow {
+  color: #a1d1fb;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 2.4px;
+}
+
+.console-login-card-heading h2.ant-typography {
+  margin: 10px 0 8px;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+.console-login-card-heading .ant-typography-secondary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.console-login-card .ant-form-item {
+  margin-bottom: 20px;
+}
+
+.console-login-card .ant-form-item-label > label {
+  color: #d8e6f8;
+  font-size: 13px;
+}
+
+.console-login-card .ant-input,
+.console-login-card .ant-input-affix-wrapper {
+  background: rgba(7, 22, 43, 0.6);
+}
+
+.console-login-card .ant-input-affix-wrapper .ant-input {
+  background: transparent;
+}
+
+.console-login-card .ant-input-password-icon {
+  color: #a9c7e8;
+}
+
+.console-login-card .ant-btn-primary {
+  margin-top: 4px;
+  height: 46px;
+  letter-spacing: 3px;
+  border: 1px solid rgba(203, 231, 255, 0.5);
+}
+
+.console-login-card .ant-btn:focus-visible,
+.console-login-card .ant-collapse-header:focus-visible {
+  outline: 2px solid #c1e3ff;
+  outline-offset: 4px;
+}
+
+.console-login-card .console-login-account-note {
+  margin: 18px 0 20px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #a8bdd6;
+}
+
+.console-login-advanced.ant-collapse {
+  border-top: 1px solid rgba(157, 195, 238, 0.18);
+  border-radius: 0;
+}
+
+.console-login-advanced.ant-collapse > .ant-collapse-item > .ant-collapse-header {
+  padding: 16px 0 0;
+  font-size: 12px;
+  color: #a8bdd6;
+}
+
+.console-login-advanced.ant-collapse .ant-collapse-body {
+  padding: 16px 0 0;
+}
+
+.console-login-copyright {
+  padding: 0 20px 22px;
+  color: #c1d3ea;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  text-align: center;
+  text-shadow: 0 1px 8px #07172c;
+}
+
+@media (max-width: 600px) {
+  .console-login-shell::before {
+    background-position: 58% center;
+  }
+
+  .console-login-wordmark {
+    padding: max(24px, env(safe-area-inset-top)) 24px 20px;
+    gap: 10px;
+  }
+
+  .console-login-brand-name {
+    font-size: 15px;
+  }
+
+  .console-login-brand-label {
+    padding-left: 10px;
+    letter-spacing: 1px;
+  }
+
+  .console-login-main {
+    padding: 16px 20px 28px;
+  }
+
+  .console-login-card .ant-card-body {
+    padding: 28px 24px 20px;
+  }
+
+  .console-login-copyright {
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-height: 680px) {
+  .console-login-wordmark {
+    padding-top: 20px;
+    padding-bottom: 12px;
+  }
+
+  .console-login-main {
+    align-items: flex-start;
+  }
+}

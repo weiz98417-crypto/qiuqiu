@@ -29,7 +29,7 @@ export const ttsSupplyModeLabels: Record<string, string> = {
 };
 
 export const ttsSupplyApi = {
-  get: () => api<TtsSupplyState>('/api/console/tts-supply'),
+  get: (signal?: AbortSignal) => api<TtsSupplyState>('/api/console/tts-supply', { signal }),
   update: (mode: string) =>
     api<TtsSupplyState>('/api/console/tts-supply', { method: 'PATCH', body: { mode } }),
 };

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"qiuqiu/internal/privacy"
 )
 
 const (
@@ -86,11 +88,11 @@ type Store interface {
 // Credential 是一个正式身份凭证：identifier 唯一，密码只存 argon2id PHC 串。
 // user_id 是身份主体——绑定不换 ID，画像/记忆/订阅都挂在原 usr_ 上。
 type Credential struct {
-	UserID        string
-	Identifier    string
-	PasswordHash  string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	UserID       string
+	Identifier   string
+	PasswordHash string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 type Manager struct {
@@ -165,56 +167,44 @@ func splitRefreshToken(token string) (sessionID, secret string, ok bool) {
 	return parts[0], parts[1], true
 }
 
-// Login 是登录凭证缝的单一入口（ADR-0020），注册与切换双合一：
-//   - identifier 未绑定 → 给当前会话的 usr_ 原地注册凭证（升级不换 ID）；
-//   - identifier 已绑定 → 验密后为该账号签发会话（切换；本机匿名数据不迁移）；
-//   - 密码错误 → ErrInvalidLogin。
-//
-// DeviceID 沿用当前会话的设备；旧会话不吊销（多设备允许同时在线）。
 func (manager *Manager) Login(ctx context.Context, claims Claims, identifier, password string) (Session, error) {
-	if claims.Subject == "" || claims.DeviceID == "" {
-		return Session{}, ErrInvalidToken
+	if err := manager.ValidateClaims(ctx, claims); err != nil {
+		return Session{}, err
 	}
 	identifier = NormalizeIdentifier(identifier)
 	if err := ValidateLoginRequest(identifier, password); err != nil {
 		return Session{}, err
 	}
 	existing, err := manager.store.FindCredential(ctx, identifier)
-	switch {
-	case err == nil:
-		if !VerifyPassword(password, existing.PasswordHash) {
-			return Session{}, ErrInvalidLogin
-		}
-		return manager.issueForDevice(ctx, existing.UserID, claims.DeviceID)
-	case errors.Is(err, ErrNotFound):
-		hash, hashErr := HashPassword(password)
-		if hashErr != nil {
-			return Session{}, hashErr
-		}
-		now := manager.now().UTC()
-		createErr := manager.store.CreateCredential(ctx, Credential{
-			UserID:       claims.Subject,
-			Identifier:   identifier,
-			PasswordHash: hash,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		})
-		if createErr != nil {
-			if errors.Is(createErr, ErrCredentialExists) {
-				// 注册竞态：另一请求先绑定了同一 identifier——归并到
-				// 验证路径，语义与「已绑定」一致。
-				raced, raceErr := manager.store.FindCredential(ctx, identifier)
-				if raceErr != nil || !VerifyPassword(password, raced.PasswordHash) {
-					return Session{}, ErrInvalidLogin
-				}
-				return manager.issueForDevice(ctx, raced.UserID, claims.DeviceID)
-			}
-			return Session{}, createErr
-		}
-		return manager.issueForDevice(ctx, claims.Subject, claims.DeviceID)
-	default:
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrRevoked) {
+		return Session{}, ErrInvalidLogin
+	}
+	if err != nil {
 		return Session{}, err
 	}
+	if !VerifyPassword(password, existing.PasswordHash) {
+		return Session{}, ErrInvalidLogin
+	}
+	return manager.issueForDevice(ctx, existing.UserID, claims.DeviceID)
+}
+
+func (manager *Manager) Register(ctx context.Context, claims Claims, identifier, password string) (Session, error) {
+	if err := manager.ValidateClaims(ctx, claims); err != nil {
+		return Session{}, err
+	}
+	identifier = NormalizeIdentifier(identifier)
+	if err := ValidateLoginRequest(identifier, password); err != nil {
+		return Session{}, err
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return Session{}, err
+	}
+	now := manager.now().UTC()
+	if err := manager.store.CreateCredential(ctx, Credential{UserID: claims.Subject, Identifier: identifier, PasswordHash: hash, CreatedAt: now, UpdatedAt: now}); err != nil {
+		return Session{}, err
+	}
+	return manager.issueForDevice(ctx, claims.Subject, claims.DeviceID)
 }
 
 // issueForDevice 为 (userID, deviceID) 签发全新会话， scopes 与匿名一致
@@ -479,6 +469,8 @@ type MemoryStore struct {
 	sessions    map[string]SessionRecord
 	identities  map[string]anonymousIdentity
 	credentials map[string]Credential // identifier → credential
+	deleted     map[string]bool
+	guard       func(context.Context, string) error
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -486,6 +478,7 @@ func NewMemoryStore() *MemoryStore {
 		sessions:    make(map[string]SessionRecord),
 		identities:  make(map[string]anonymousIdentity),
 		credentials: make(map[string]Credential),
+		deleted:     make(map[string]bool),
 	}
 }
 
@@ -494,9 +487,12 @@ type anonymousIdentity struct {
 	ExpiresAt time.Time
 }
 
-func (store *MemoryStore) Create(_ context.Context, record SessionRecord) error {
+func (store *MemoryStore) Create(ctx context.Context, record SessionRecord) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	if err := store.check(ctx, record.UserID); err != nil {
+		return err
+	}
 	if _, exists := store.sessions[record.SessionID]; exists {
 		return fmt.Errorf("session %s already exists", record.SessionID)
 	}
@@ -504,15 +500,27 @@ func (store *MemoryStore) Create(_ context.Context, record SessionRecord) error 
 	return nil
 }
 
-func (store *MemoryStore) CreateAnonymous(_ context.Context, record SessionRecord) (SessionRecord, error) {
+func (store *MemoryStore) CreateAnonymous(ctx context.Context, record SessionRecord) (SessionRecord, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if _, exists := store.sessions[record.SessionID]; exists {
 		return SessionRecord{}, fmt.Errorf("session %s already exists", record.SessionID)
 	}
 	identity := store.identities[record.DeviceID]
+	if identity.UserID != "" {
+		if err := store.check(ctx, identity.UserID); err != nil {
+			if store.deleted[identity.UserID] || errors.Is(err, privacy.ErrDataDeleted) {
+				identity = anonymousIdentity{}
+			} else {
+				return SessionRecord{}, ErrIdentityUnavailable
+			}
+		}
+	}
 	if identity.UserID == "" || !identity.ExpiresAt.After(record.CreatedAt) {
 		identity.UserID = record.UserID
+	}
+	if err := store.check(ctx, identity.UserID); err != nil {
+		return SessionRecord{}, ErrIdentityUnavailable
 	}
 	identity.ExpiresAt = record.ExpiresAt
 	store.identities[record.DeviceID] = identity
@@ -521,22 +529,31 @@ func (store *MemoryStore) CreateAnonymous(_ context.Context, record SessionRecor
 	return cloneRecord(record), nil
 }
 
-func (store *MemoryStore) Get(_ context.Context, sessionID string) (SessionRecord, error) {
+func (store *MemoryStore) Get(ctx context.Context, sessionID string) (SessionRecord, error) {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	record, ok := store.sessions[sessionID]
 	if !ok {
 		return SessionRecord{}, ErrNotFound
 	}
+	if err := store.check(ctx, record.UserID); err != nil {
+		return SessionRecord{}, ErrRevoked
+	}
 	return cloneRecord(record), nil
 }
 
-func (store *MemoryStore) Rotate(_ context.Context, sessionID string, currentHash, refreshHash []byte, expiresAt time.Time) error {
+func (store *MemoryStore) Rotate(ctx context.Context, sessionID string, currentHash, refreshHash []byte, expiresAt time.Time) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	record, ok := store.sessions[sessionID]
 	if !ok {
 		return ErrNotFound
+	}
+	if err := store.check(ctx, record.UserID); err != nil {
+		return ErrRevoked
+	}
+	if record.RevokedAt != nil {
+		return ErrRevoked
 	}
 	if !hmac.Equal(record.RefreshTokenHash, currentHash) {
 		return ErrInvalidToken
@@ -560,9 +577,12 @@ func (store *MemoryStore) Revoke(_ context.Context, sessionID string) error {
 	return nil
 }
 
-func (store *MemoryStore) CreateCredential(_ context.Context, credential Credential) error {
+func (store *MemoryStore) CreateCredential(ctx context.Context, credential Credential) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	if err := store.check(ctx, credential.UserID); err != nil {
+		return ErrRevoked
+	}
 	if _, exists := store.credentials[credential.Identifier]; exists {
 		return ErrCredentialExists
 	}
@@ -570,14 +590,56 @@ func (store *MemoryStore) CreateCredential(_ context.Context, credential Credent
 	return nil
 }
 
-func (store *MemoryStore) FindCredential(_ context.Context, identifier string) (Credential, error) {
+func (store *MemoryStore) FindCredential(ctx context.Context, identifier string) (Credential, error) {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	credential, ok := store.credentials[identifier]
 	if !ok {
 		return Credential{}, ErrNotFound
 	}
+	if err := store.check(ctx, credential.UserID); err != nil {
+		return Credential{}, ErrRevoked
+	}
 	return credential, nil
+}
+
+func (store *MemoryStore) WithLifecycleGuard(guard func(context.Context, string) error) *MemoryStore {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.guard = guard
+	return store
+}
+
+func (store *MemoryStore) check(ctx context.Context, userID string) error {
+	if store.deleted[userID] {
+		return privacy.ErrDataDeleted
+	}
+	if store.guard != nil {
+		return store.guard(ctx, userID)
+	}
+	return nil
+}
+
+func (store *MemoryStore) PurgeUser(_ context.Context, userID string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.deleted[userID] = true
+	for key, record := range store.sessions {
+		if record.UserID == userID {
+			delete(store.sessions, key)
+		}
+	}
+	for key, identity := range store.identities {
+		if identity.UserID == userID {
+			delete(store.identities, key)
+		}
+	}
+	for key, credential := range store.credentials {
+		if credential.UserID == userID {
+			delete(store.credentials, key)
+		}
+	}
+	return nil
 }
 
 func cloneRecord(record SessionRecord) SessionRecord {

@@ -45,6 +45,7 @@ type ExtractionAudit struct {
 // ReflectionAudit records one reflection beat (post-match or idle): what the
 // portrait refresh observed and which ledger sequences it cites.
 type ReflectionAudit struct {
+	RunKey         string
 	UserID         string
 	MatchID        string
 	Trigger        string
@@ -72,6 +73,22 @@ type BacklogEntry struct {
 	Payload       []byte
 	Attempts      int
 	NextAttemptAt time.Time
+	Status        string
+}
+
+type BacklogRecovery struct {
+	Requested int `json:"requested"`
+	Replayed  int `json:"replayed"`
+	Retryable int `json:"retryable"`
+	Blocked   int `json:"blocked"`
+	Deferred  int `json:"deferred"`
+}
+
+type BacklogRecoveryStatus struct {
+	Available bool `json:"available"`
+	Pending   int  `json:"pending"`
+	Due       int  `json:"due"`
+	Parked    int  `json:"parked"`
 }
 
 // BacklogStore is the local table Memobase outages drain into.
@@ -105,7 +122,14 @@ type Queue struct {
 	portraits   PortraitOverlayStore
 	// citationStore 是反思引用序列的持久化面(agent-internals 3.5):有 PG
 	// 时写穿+消费走库(重启审计链不断),nil 退回内存 map(现状行为)。
-	citationStore CitationStore
+	citationStore          CitationStore
+	reflectionStore        ReflectionStore
+	reflectionSource       func(context.Context) ([]Moment, error)
+	reflectionMatchSource  func(context.Context) ([]string, error)
+	reflectionSourceCommit func(context.Context) error
+	userBarrier            func(context.Context, string, func(context.Context) error) error
+	deletedUsers           sync.Map
+	vectorWrites           sync.WaitGroup
 
 	// 向量召回路（openspec/changes/semantic-memory）：双路之一，任何故障
 	// 弃权即现状行为。
@@ -133,7 +157,7 @@ type Queue struct {
 
 	items chan enqueueItem
 	// vectorSlots 是向量嵌身的并发上限(agent-internals 3.5b):事件风暴下
-	// 裸 goroutine 无界,超限即弃权(contains 路覆盖)。
+	// 裸 goroutine 无界，超限放弃本次索引写入。
 	vectorSlots  chan struct{}
 	dropped      atomic.Int64
 	backlogBatch int
@@ -160,6 +184,7 @@ type Queue struct {
 	healthMu       sync.Mutex
 	auditTail      []AuditRow
 	backlogPending atomic.Int64
+	backlogMu      sync.Mutex
 }
 
 type enqueueItem struct {
@@ -196,6 +221,7 @@ func WithRecallDecay(days float64) QueueOption {
 type CitationStore interface {
 	AppendCitation(ctx context.Context, userID string, sequence int64) error
 	TakeCitations(ctx context.Context, userID string) ([]int64, error)
+	ListCitationUsers(ctx context.Context) ([]string, error)
 }
 
 // WithCitationStore 挂引用序列持久化;nil 忽略。
@@ -268,7 +294,7 @@ func WithWritebackReviewer(reviewer PortraitWritebackReviewer) QueueOption {
 }
 
 // WithVectorRecall 启用 pgvector 召回路（openspec/changes/semantic-memory）：
-// Observe 异步嵌 Moment，Recall 与 contains 路双路合并。store 或 embedder
+// Observe 异步嵌 Moment；Recall 融合画像、内容精确和向量检索。store 或 embedder
 // 为 nil 即不启用（行为=现状）。
 func WithVectorRecall(store VectorMomentStore, embedder Embedder) QueueOption {
 	return func(q *Queue) {
@@ -306,6 +332,7 @@ func NewQueue(adapter *Memobase, audit AuditSink, backlog BacklogStore, options 
 		userMatches:       make(map[string][]string),
 		claims:            make(map[string][]PortraitClaim),
 		pendingImportance: make(map[string]float64),
+		vectorSlots:       make(chan struct{}, 8),
 	}
 	for _, option := range options {
 		if option != nil {
@@ -366,6 +393,9 @@ func (q *Queue) Observe(_ context.Context, moment Moment) error {
 	if q == nil {
 		return nil
 	}
+	if _, deleted := q.deletedUsers.Load(moment.UserID); deleted {
+		return nil
+	}
 	empty := strings.TrimSpace(moment.UserID) == "" || strings.TrimSpace(moment.Content) == ""
 	moment.Importance = clamp01(moment.Importance)
 	if moment.OccurredAt.IsZero() {
@@ -391,6 +421,10 @@ func (q *Queue) Observe(_ context.Context, moment Moment) error {
 			Content:  moment.Content,
 		})
 	}
+	if !empty && q.reflectionStore != nil {
+		q.enqueue(enqueueItem{moment: moment})
+		return nil
+	}
 	if !q.adapter.Configured() {
 		return nil
 	}
@@ -414,29 +448,34 @@ func (q *Queue) Observe(_ context.Context, moment Moment) error {
 	return nil
 }
 
-// observeVector 异步嵌 Moment 落向量库：失败重试一次后放弃（contains 路
-// 已覆盖该内容），绝不阻塞回合路径。
+// observeVector 异步嵌 Moment 落向量库：失败重试一次后放弃，绝不阻塞回合。
+// 内容精确检索也依赖这次写入；写入失败时不能保证两种检索含有该素材。
 func (q *Queue) observeVector(moment Moment) {
 	if q.vectorStore == nil || q.embedder == nil {
 		return
 	}
 	// 并发上限(agent-internals 3.5b):裸 goroutine 在事件风暴下无界——
-	// 信号量收口,超限时刻的向量路弃权(contains 路仍覆盖,降级矩阵语义)。
+	// 信号量收口，超限时放弃本次嵌入与索引写入。
 	select {
 	case q.vectorSlots <- struct{}{}:
 	default:
-		log.Printf("memory: vector path saturated, dropping moment for user %q (contains path still covers it)", moment.UserID)
+		log.Printf("memory: vector path saturated, dropping index write for user %q", moment.UserID)
 		return
 	}
-	go func() {
+	q.vectorWrites.Go(func() {
 		defer func() { <-q.vectorSlots }()
 		for attempt := 0; attempt < 2; attempt++ {
 			embedCtx, cancel := context.WithTimeout(context.Background(), vectorEmbedTimeout)
-			vector, err := q.embedder.Embed(embedCtx, moment.Content)
+			var vector []float32
+			err := q.withUserBarrier(embedCtx, moment.UserID, func(guarded context.Context) error {
+				var embedErr error
+				vector, embedErr = q.embedder.Embed(guarded, moment.Content)
+				return embedErr
+			})
 			cancel()
 			if err == nil {
 				storeCtx, storeCancel := context.WithTimeout(context.Background(), vectorEmbedTimeout)
-				err = q.vectorStore.Store(storeCtx, moment, vector)
+				err = q.withUserBarrier(storeCtx, moment.UserID, func(guarded context.Context) error { return q.vectorStore.Store(guarded, moment, vector) })
 				storeCancel()
 				if err == nil {
 					return
@@ -446,8 +485,14 @@ func (q *Queue) observeVector(moment Moment) {
 				time.Sleep(500 * time.Millisecond)
 			}
 		}
-		log.Printf("memory: vector path dropped moment for user %q (contains path still covers it)", moment.UserID)
-	}()
+		log.Printf("memory: vector path dropped index write for user %q", moment.UserID)
+	})
+}
+
+func (q *Queue) WaitForVectorWrites() {
+	if q != nil {
+		q.vectorWrites.Wait()
+	}
 }
 
 func (q *Queue) enqueue(item enqueueItem) {
@@ -458,16 +503,16 @@ func (q *Queue) enqueue(item enqueueItem) {
 	}
 }
 
-// Recall 双路合并（openspec/changes/semantic-memory）：contains 路（adapter，
-// 原样打分排序）+ 向量路（pgvector 余弦），各取一半配额、按 content 去重、
-// adapter 路保序在前。embedding 故障时向量路弃权，行为=现状。
-func (q *Queue) Recall(ctx context.Context, query Query) []Recall {
+// recall 融合画像、内容精确和向量检索。画像先应用本地覆盖与墓碑，
+// 再保留本路排名；有瞬间命中时画像取上半配额，内容精确先于向量填余量。
+// 各路按 content 去重，查询 embedding 故障时内容精确路仍可检索已存素材。
+func (q *Queue) recall(ctx context.Context, query Query) []Recall {
 	if q == nil {
 		return nil
 	}
 	adapterConfigured := q.adapter.Configured()
 	vectorEnabled := q.vectorStore != nil && q.embedder != nil
-	if !adapterConfigured && !vectorEnabled {
+	if !adapterConfigured && q.portraits == nil && !vectorEnabled {
 		return nil
 	}
 	limit := query.Limit
@@ -477,7 +522,9 @@ func (q *Queue) Recall(ctx context.Context, query Query) []Recall {
 	// 8.1 两腿同代：衰减窗口对齐下发（向量腿 applyRecencyDecay 同源配置）。
 	query.DecayDays = int(q.recallDecayDays)
 	var adapterPath []Recall
-	if adapterConfigured {
+	if q.portraits != nil {
+		adapterPath = q.recallPortrait(ctx, query)
+	} else if adapterConfigured {
 		adapterPath = q.adapter.Recall(ctx, query)
 	}
 	var vectorPath []Recall
@@ -579,7 +626,7 @@ func (q *Queue) applyRecencyDecay(recalls []Recall) []Recall {
 // with the user's local edits, tombstones applied. It keeps the ErrUnavailable
 // signal when neither Memobase nor any local overlay can contribute, so
 // callers skip the block.
-func (q *Queue) Portrait(ctx context.Context, userID string) (Portrait, error) {
+func (q *Queue) portrait(ctx context.Context, userID string) (Portrait, error) {
 	if q == nil {
 		return Portrait{}, ErrUnavailable
 	}
@@ -593,14 +640,15 @@ func (q *Queue) Portrait(ctx context.Context, userID string) (Portrait, error) {
 // PortraitEntries is the user-page read of the same assembled portrait. It
 // never fails: whatever survives degradation is shown.
 func (q *Queue) PortraitEntries(ctx context.Context, userID string) ([]PortraitEntry, time.Time) {
-	portrait := q.assemblePortrait(ctx, userID)
+	portrait, _ := q.Portrait(ctx, userID)
 	return portrait.Entries, portrait.UpdatedAt
 }
 
 // assemblePortrait merges the Memobase synthesis with the local overlay
 // layer. Every failure degrades to "less portrait", never to an error: the
 // privacy tombstone hides everything, an unreachable adapter falls back to
-// overlay-only entries, an unreachable overlay store falls back to synthesis.
+// overlay-only entries, and an unreadable overlay store hides the portrait
+// because remote synthesis cannot prove that local edits or tombstones permit it.
 func (q *Queue) assemblePortrait(ctx context.Context, userID string) Portrait {
 	if q == nil || strings.TrimSpace(userID) == "" {
 		return Portrait{}
@@ -613,6 +661,7 @@ func (q *Queue) assemblePortrait(ctx context.Context, userID string) Portrait {
 			return Portrait{}
 		case err != nil:
 			log.Printf("memory: portrait privacy check for %q: %v", userID, err)
+			return Portrait{}
 		}
 	}
 	var entries []PortraitEntry
@@ -625,14 +674,14 @@ func (q *Queue) assemblePortrait(ctx context.Context, userID string) Portrait {
 		overlays, err := q.portraits.CurrentPortrait(ctx, userID)
 		if err != nil {
 			log.Printf("memory: portrait overlays for %q: %v", userID, err)
-		} else {
-			for _, overlay := range overlays {
-				if !overlay.Deleted && overlay.UpdatedAt.After(updatedAt) {
-					updatedAt = overlay.UpdatedAt
-				}
-			}
-			entries = ResolvePortrait(entries, overlays)
+			return Portrait{}
 		}
+		for _, overlay := range overlays {
+			if !overlay.Deleted && overlay.UpdatedAt.After(updatedAt) {
+				updatedAt = overlay.UpdatedAt
+			}
+		}
+		entries = ResolvePortrait(entries, overlays)
 	}
 	if len(entries) == 0 {
 		return Portrait{}
@@ -648,7 +697,7 @@ func (q *Queue) assemblePortrait(ctx context.Context, userID string) Portrait {
 // best-effort forwards it to Memobase when the synthesis entry id is known.
 // The local overlay decides what the next turn sees; the remote sync only
 // helps the synthesis layer converge.
-func (q *Queue) SetPortraitEntry(ctx context.Context, userID, topic, subTopic, content, entryID string) (PortraitEntry, error) {
+func (q *Queue) setPortraitEntry(ctx context.Context, userID, topic, subTopic, content, entryID string) (PortraitEntry, error) {
 	if q == nil || q.portraits == nil {
 		return PortraitEntry{}, ErrNotSupported
 	}
@@ -672,7 +721,7 @@ func (q *Queue) SetPortraitEntry(ctx context.Context, userID, topic, subTopic, c
 // ForgetPortraitEntry tombstones one profile slot. The tombstone is local and
 // permanent (re-extraction cannot resurrect it into a prompt); the Memobase
 // slot is deleted best-effort when its id is known.
-func (q *Queue) ForgetPortraitEntry(ctx context.Context, userID, topic, subTopic, entryID string) error {
+func (q *Queue) forgetPortraitEntry(ctx context.Context, userID, topic, subTopic, entryID string) error {
 	if q == nil || q.portraits == nil {
 		return ErrNotSupported
 	}
@@ -701,7 +750,7 @@ func (q *Queue) ForgetPortraitEntry(ctx context.Context, userID, topic, subTopic
 // cannot be deleted, and reporting that as success would hide a half-done
 // privacy deletion — callers map the error to a 5xx. Without a configured
 // Memobase (dev) there is no remote half, so the local delete still runs.
-func (q *Queue) ForgetPortrait(ctx context.Context, userID string) error {
+func (q *Queue) forgetPortrait(ctx context.Context, userID string) error {
 	if q == nil || q.portraits == nil {
 		return ErrNotSupported
 	}
@@ -754,12 +803,12 @@ func (q *Queue) syncProfileEntry(ctx context.Context, userID, entryID string, mu
 	defer cancel()
 	// The Memobase adapter is the concrete ProfileEntryMutator implementor;
 	// a type assertion here would not even compile against the concrete type.
-	if err := mutate(syncCtx, q.adapter); err != nil {
+	if err := q.withUserBarrier(syncCtx, userID, func(guarded context.Context) error { return mutate(guarded, q.adapter) }); err != nil {
 		log.Printf("memory: sync portrait entry %q for user %q: %v", entryID, userID, err)
 	}
 }
 
-func (q *Queue) Threads(ctx context.Context, userID string) ([]Thread, error) {
+func (q *Queue) threadsForUser(ctx context.Context, userID string) ([]Thread, error) {
 	if q == nil {
 		return nil, ErrNotSupported
 	}
@@ -772,7 +821,7 @@ func (q *Queue) Threads(ctx context.Context, userID string) ([]Thread, error) {
 // OpenThreads satisfies ThreadStore alongside Threads: without a local store
 // the queue has nowhere to list threads from, so it degrades to
 // ErrNotSupported (the Memobase adapter cannot list threads either).
-func (q *Queue) OpenThreads(ctx context.Context, userID string) ([]Thread, error) {
+func (q *Queue) openThreads(ctx context.Context, userID string) ([]Thread, error) {
 	if q == nil || q.threads == nil {
 		return nil, ErrNotSupported
 	}
@@ -781,7 +830,7 @@ func (q *Queue) OpenThreads(ctx context.Context, userID string) ([]Thread, error
 
 // AppendThread inserts one open-thread candidate via the local store; the
 // write is best-effort on the caller side and never blocks a turn.
-func (q *Queue) AppendThread(ctx context.Context, thread Thread) (Thread, error) {
+func (q *Queue) appendThread(ctx context.Context, thread Thread) (Thread, error) {
 	if q == nil || q.threads == nil {
 		return Thread{}, ErrNotSupported
 	}
@@ -838,11 +887,27 @@ func (q *Queue) process(ctx context.Context, item enqueueItem) {
 		return
 	}
 	moment := item.moment
-	if err := q.adapter.Observe(ctx, moment); err != nil {
+	if q.reflectionStore != nil {
+		if err := q.withUserBarrier(ctx, moment.UserID, func(guarded context.Context) error {
+			return q.reflectionStore.AddReflectionMoment(guarded, moment)
+		}); err != nil {
+			log.Printf("memory: stage reflection material: %v", err)
+			return
+		}
+		return
+	}
+	if !q.adapter.Configured() || moment.Importance < MinExtractionImportance {
+		return
+	}
+	if err := q.withUserBarrier(ctx, moment.UserID, func(guarded context.Context) error {
+		return q.adapter.Observe(guarded, moment)
+	}); err != nil {
 		q.backlogMoment(ctx, moment, err)
 		return
 	}
-	if err := q.adapter.Flush(ctx, moment.UserID); err != nil {
+	if err := q.withUserBarrier(ctx, moment.UserID, func(guarded context.Context) error {
+		return q.adapter.Flush(guarded, moment.UserID)
+	}); err != nil {
 		q.backlogMoment(ctx, moment, err)
 		return
 	}
@@ -896,25 +961,95 @@ func (q *Queue) drainBacklog(ctx context.Context) {
 	if q.backlog == nil {
 		return
 	}
-	entries, err := q.backlog.Due(ctx, q.backlogBatch)
+	q.backlogMu.Lock()
+	defer q.backlogMu.Unlock()
+	_, _ = q.recoverBacklogLocked(ctx, q.backlogBatch)
+}
+
+func (q *Queue) RecoverBacklog(ctx context.Context, limit int) (BacklogRecovery, error) {
+	if q == nil || q.backlog == nil {
+		return BacklogRecovery{}, ErrNotSupported
+	}
+	if q.adapter == nil || !q.adapter.Configured() {
+		return BacklogRecovery{}, ErrUnavailable
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	if !q.backlogMu.TryLock() {
+		return BacklogRecovery{}, ErrRecoveryConflict
+	}
+	defer q.backlogMu.Unlock()
+	return q.recoverBacklogLocked(ctx, limit)
+}
+
+func (q *Queue) BacklogRecoveryStatus(ctx context.Context) (BacklogRecoveryStatus, error) {
+	status := BacklogRecoveryStatus{}
+	if q == nil || q.backlog == nil {
+		return status, nil
+	}
+	status.Available = q.adapter.Configured()
+	if reader, ok := q.backlog.(interface {
+		BacklogRecoveryStatus(context.Context) (BacklogRecoveryStatus, error)
+	}); ok {
+		stored, err := reader.BacklogRecoveryStatus(ctx)
+		stored.Available = status.Available
+		return stored, err
+	}
+	entries, err := q.backlog.Due(ctx, 100)
+	status.Due = len(entries)
+	status.Pending = max(status.Due, int(q.backlogPending.Load()))
+	return status, err
+}
+
+func (q *Queue) recoverBacklogLocked(ctx context.Context, limit int) (BacklogRecovery, error) {
+	result := BacklogRecovery{}
+	entries, err := q.backlog.Due(ctx, limit)
 	if err != nil {
 		log.Printf("memory: read backlog: %v", err)
-		return
+		return result, err
 	}
+	if limit < len(entries) {
+		entries = entries[:limit]
+	}
+	return q.recoverBacklogEntries(ctx, entries)
+}
+
+func (q *Queue) recoverBacklogEntries(ctx context.Context, entries []BacklogEntry) (BacklogRecovery, error) {
+	result := BacklogRecovery{}
+	result.Requested = len(entries)
 	for _, entry := range entries {
-		if err := q.adapter.insertPayload(ctx, entry.UserID, entry.Payload); err != nil {
-			q.failBacklog(ctx, entry, err)
-			continue
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
-		if err := q.adapter.Flush(ctx, entry.UserID); err != nil {
-			q.failBacklog(ctx, entry, err)
-			continue
+		operation := func(operationCtx context.Context) error {
+			return q.withUserBarrier(operationCtx, entry.UserID, func(guarded context.Context) error {
+				return q.replayBacklogEntry(guarded, entry)
+			})
 		}
-		if err := q.backlog.MarkReplayed(ctx, entry.ID); err != nil {
-			log.Printf("memory: mark backlog %d replayed: %v", entry.ID, err)
+		var replayErr error
+		if store, supported := q.backlog.(interface {
+			WithBacklogReplay(context.Context, int64, func(context.Context) error) error
+		}); supported {
+			replayErr = store.WithBacklogReplay(ctx, entry.ID, operation)
 		} else {
-			q.backlogPending.Add(-1)
+			replayErr = operation(ctx)
 		}
+		if err := replayErr; err != nil {
+			if errors.Is(err, ErrRecoveryConflict) {
+				result.Deferred++
+				continue
+			}
+			if errors.Is(err, privacy.ErrDataDeleted) || errors.Is(err, privacy.ErrDeletionInProgress) {
+				result.Blocked++
+				continue
+			}
+			q.failBacklog(ctx, entry, err)
+			result.Retryable++
+			continue
+		}
+		q.backlogPending.Add(-1)
+		result.Replayed++
 		kind, importance, sequence := decodeMomentFields(entry.Payload)
 		q.recordAudit(ctx, ExtractionAudit{
 			MomentID:       fmt.Sprintf("backlog:%d", entry.ID),
@@ -926,6 +1061,17 @@ func (q *Queue) drainBacklog(ctx context.Context) {
 			CreatedAt:      time.Now().UTC(),
 		})
 	}
+	return result, nil
+}
+
+func (q *Queue) replayBacklogEntry(ctx context.Context, entry BacklogEntry) error {
+	if err := q.adapter.insertPayload(ctx, entry.UserID, entry.Payload); err != nil {
+		return err
+	}
+	if err := q.adapter.Flush(ctx, entry.UserID); err != nil {
+		return err
+	}
+	return q.backlog.MarkReplayed(ctx, entry.ID)
 }
 
 func (q *Queue) failBacklog(ctx context.Context, entry BacklogEntry, cause error) {
@@ -1003,14 +1149,45 @@ func rejectionAudit(moment Moment, reasonCode string) ExtractionAudit {
 // the conflict op set, refresh the portrait, and persist an audit record
 // citing the ledger sequences observed since the previous beat.
 func (q *Queue) ReflectNow(ctx context.Context, userID, matchID, trigger string) (Portrait, error) {
+	if q != nil && q.reflectionStore != nil {
+		for {
+			select {
+			case item := <-q.items:
+				q.process(ctx, item)
+			default:
+				goto staged
+			}
+		}
+	staged:
+		var task ReflectionTask
+		var claimed bool
+		err := q.withUserBarrier(ctx, userID, func(guarded context.Context) error {
+			var claimErr error
+			task, claimed, claimErr = q.reflectionStore.ClaimReflection(guarded, userID, matchID, trigger, time.Now().UTC())
+			return claimErr
+		})
+		if err != nil {
+			return Portrait{}, err
+		}
+		if !claimed {
+			return q.Portrait(ctx, userID)
+		}
+		portrait, _, err := q.executeReflection(ctx, task, time.Now().UTC())
+		return portrait, err
+	}
+	var portrait Portrait
+	err := q.withUserBarrier(ctx, userID, func(guarded context.Context) error {
+		var reflectErr error
+		portrait, reflectErr = q.reflectNowLegacy(guarded, userID, matchID, trigger)
+		return reflectErr
+	})
+	return portrait, err
+}
+
+func (q *Queue) reflectNowLegacy(ctx context.Context, userID, matchID, trigger string) (Portrait, error) {
 	if q == nil || !q.adapter.Configured() {
 		return Portrait{}, ErrUnavailable
 	}
-	// 8.2：本 beat 消费掉重要性累计（取出即清）——账上的料已进本 beat 的
-	// flush/consolidate；beat 失败不回账（下一轮 beat 照常跑，累计从零
-	// 重新计，触发节奏不受影响）。
-	_ = q.takePendingImportance(userID)
-	cited := q.takeCitations(userID)
 	status := "refreshed"
 	detail := ""
 	if err := q.adapter.Flush(ctx, userID); err != nil {
@@ -1029,9 +1206,15 @@ func (q *Queue) ReflectNow(ctx context.Context, userID, matchID, trigger string)
 		}
 		detail = strings.TrimSpace(detail + " " + errorText(portraitErr))
 	}
+	cited := []int64(nil)
+	if status == "refreshed" {
+		_ = q.takePendingImportance(userID)
+		cited = q.takeCitations(userID)
+	}
 	if q.reflections != nil {
 		reflectionCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		err := q.reflections.RecordReflection(reflectionCtx, ReflectionAudit{
+			RunKey:         reflectionRunKey(userID, matchID, trigger, cited),
 			UserID:         userID,
 			MatchID:        matchID,
 			Trigger:        trigger,
@@ -1044,6 +1227,7 @@ func (q *Queue) ReflectNow(ctx context.Context, userID, matchID, trigger string)
 		cancel()
 		if err != nil {
 			log.Printf("memory: record reflection audit: %v", err)
+			q.restoreReflectionMaterial(userID, cited)
 		}
 	}
 	return portrait, portraitErr
@@ -1207,12 +1391,145 @@ func (q *Queue) ActiveUsers() []string {
 		return nil
 	}
 	q.pendingMu.Lock()
-	defer q.pendingMu.Unlock()
-	users := make([]string, 0, len(q.citations))
+	usersByID := make(map[string]struct{}, len(q.citations))
 	for userID := range q.citations {
+		usersByID[userID] = struct{}{}
+	}
+	q.pendingMu.Unlock()
+	if q.citationStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		persisted, err := q.citationStore.ListCitationUsers(ctx)
+		cancel()
+		if err == nil {
+			for _, userID := range persisted {
+				if strings.TrimSpace(userID) != "" {
+					usersByID[userID] = struct{}{}
+				}
+			}
+		}
+	}
+	users := make([]string, 0, len(usersByID))
+	for userID := range usersByID {
 		users = append(users, userID)
 	}
+	sort.Strings(users)
 	return users
+}
+
+func WithReflectionStore(store ReflectionStore) QueueOption {
+	return func(q *Queue) { q.reflectionStore = store }
+}
+
+func WithReflectionSource(source func(context.Context) ([]Moment, error)) QueueOption {
+	return func(q *Queue) { q.reflectionSource = source }
+}
+
+func WithReflectionMatchSource(source func(context.Context) ([]string, error)) QueueOption {
+	return func(q *Queue) { q.reflectionMatchSource = source }
+}
+
+func WithReflectionSourceCommit(commit func(context.Context) error) QueueOption {
+	return func(q *Queue) { q.reflectionSourceCommit = commit }
+}
+
+func WithUserBarrier(barrier func(context.Context, string, func(context.Context) error) error) QueueOption {
+	return func(q *Queue) { q.userBarrier = barrier }
+}
+
+func (q *Queue) withUserBarrier(ctx context.Context, userID string, operation func(context.Context) error) error {
+	if q == nil || operation == nil {
+		return ErrUnavailable
+	}
+	if _, deleted := q.deletedUsers.Load(userID); deleted {
+		return privacy.ErrDataDeleted
+	}
+	if q.userBarrier != nil {
+		return q.userBarrier(ctx, userID, operation)
+	}
+	return operation(ctx)
+}
+
+func (q *Queue) DropUserMemory(ctx context.Context, userID string) error {
+	if q == nil {
+		return nil
+	}
+	q.deletedUsers.Store(userID, struct{}{})
+	if q.reflectionStore != nil {
+		if err := q.reflectionStore.ForgetReflectionUser(ctx, userID); err != nil {
+			return err
+		}
+	}
+	for _, component := range []any{q.portraits, q.threads, q.vectorStore, q.audit, q.backlog} {
+		if purger, exists := component.(UserMemoryPurger); exists {
+			if err := purger.PurgeUser(ctx, userID); err != nil {
+				return err
+			}
+		}
+	}
+	q.pendingMu.Lock()
+	delete(q.citations, userID)
+	delete(q.pendingImportance, userID)
+	delete(q.userMatches, userID)
+	delete(q.claims, userID)
+	q.pendingImportanceInOrder = removeUserIndex(q.pendingImportanceInOrder, userID)
+	q.matchOrder = removeUserIndex(q.matchOrder, userID)
+	q.claimOrder = removeUserIndex(q.claimOrder, userID)
+	q.forgetCitationUser(userID)
+	q.pendingMu.Unlock()
+	q.healthMu.Lock()
+	audits := q.auditTail[:0]
+	for _, audit := range q.auditTail {
+		if audit.UserID != userID {
+			audits = append(audits, audit)
+		}
+	}
+	q.auditTail = audits
+	q.healthMu.Unlock()
+	return nil
+}
+
+func removeUserIndex(users []string, userID string) []string {
+	retained := users[:0]
+	for _, user := range users {
+		if user != userID {
+			retained = append(retained, user)
+		}
+	}
+	return retained
+}
+
+func reflectionRunKey(userID, matchID, trigger string, cited []int64) string {
+	values := make([]string, 0, len(cited))
+	for _, sequence := range cited {
+		values = append(values, fmt.Sprintf("%d", sequence))
+	}
+	return strings.Join([]string{userID, matchID, trigger, strings.Join(values, ",")}, "|")
+}
+
+func (q *Queue) restoreReflectionMaterial(userID string, cited []int64) {
+	if q == nil {
+		return
+	}
+	if q.citationStore != nil {
+		for _, sequence := range cited {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			err := q.citationStore.AppendCitation(ctx, userID, sequence)
+			cancel()
+			if err != nil {
+				log.Printf("memory: restore citation for %q seq %d: %v", userID, sequence, err)
+			}
+		}
+		return
+	}
+	q.pendingMu.Lock()
+	defer q.pendingMu.Unlock()
+	if len(cited) == 0 {
+		return
+	}
+	if _, tracked := q.citations[userID]; !tracked {
+		q.citationOrder = append(q.citationOrder, userID)
+	}
+	q.citations[userID] = append(q.citations[userID], cited...)
 }
 
 // forgetCitationUser drops a user from the insertion-order index once its
@@ -1234,8 +1551,9 @@ func (q *Queue) trackCitation(userID string, sequence int64) {
 		defer cancel()
 		if err := q.citationStore.AppendCitation(ctx, userID, sequence); err != nil {
 			log.Printf("memory: append citation for %q seq %d: %v", userID, sequence, err)
+		} else {
+			return
 		}
-		return
 	}
 	q.pendingMu.Lock()
 	defer q.pendingMu.Unlock()
@@ -1432,7 +1750,7 @@ var (
 // ListMoments 把共同瞬间页(memory-surfacing 1.4/1.5)的列举请求转发给
 // 向量路的 MomentLister 能力;缺位(无向量库/接口未实现)降级空列表——
 // 页面静默隐藏,与 Threads 的降级纪律一致。
-func (q *Queue) ListMoments(ctx context.Context, userID string, limit, offset int) ([]Moment, error) {
+func (q *Queue) listMoments(ctx context.Context, userID string, limit, offset int) ([]Moment, error) {
 	if q == nil {
 		return nil, ErrNotSupported
 	}
@@ -1443,7 +1761,7 @@ func (q *Queue) ListMoments(ctx context.Context, userID string, limit, offset in
 }
 
 // ForgetMoment 物理删除一条共同瞬间(用户侧「忘掉」),转发同上。
-func (q *Queue) ForgetMoment(ctx context.Context, userID, momentID string) error {
+func (q *Queue) forgetMoment(ctx context.Context, userID, momentID string) error {
 	if q == nil {
 		return ErrNotSupported
 	}
@@ -1454,5 +1772,5 @@ func (q *Queue) ForgetMoment(ctx context.Context, userID, momentID string) error
 }
 
 // vectorConcurrencyLimit 是向量嵌身 goroutine 的并发上限(3.5b):事件风暴
-// 下裸 goroutine 无界;超限即弃权,contains 路仍覆盖(降级矩阵语义)。
+// 下裸 goroutine 无界；超限放弃本次索引写入，不保证内容精确路有该素材。
 const vectorConcurrencyLimit = 8

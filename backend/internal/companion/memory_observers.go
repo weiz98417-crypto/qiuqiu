@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"qiuqiu/internal/matchstate"
 	"qiuqiu/internal/memory"
 	"qiuqiu/internal/relationship"
 )
@@ -34,9 +35,12 @@ func (a *Agent) observeTurnMemory(ctx context.Context, msg MessageRequest, respo
 	}
 }
 
-func (a *Agent) observeMatchEventMemory(ctx context.Context, req MatchEventRequest, decision relationship.Decision) {
+func (a *Agent) observeMatchEventMemory(ctx context.Context, req MatchEventRequest, occurredAt time.Time) {
 	if a == nil || a.memories == nil {
 		return
+	}
+	if !occurredAt.IsZero() {
+		req.Now = occurredAt
 	}
 	if moment, ok := matchEventMemoryMoment(req); ok {
 		a.observeMemory(ctx, moment)
@@ -120,9 +124,17 @@ func userTurnMemoryMoments(msg MessageRequest, response Response) []memory.Momen
 		return nil
 	}
 	stage := memoryStageFor(response)
-	occurred := msg.Now
+	occurred := response.Trace.CreatedAt
+	if occurred.IsZero() {
+		occurred = msg.Now
+	}
 	if occurred.IsZero() {
 		occurred = time.Now().UTC()
+	}
+	occurred = occurred.UTC()
+	source := strings.TrimSpace(msg.SignalID)
+	if source == "" {
+		source = strings.TrimSpace(response.Trace.ID)
 	}
 	var moments []memory.Moment
 	for _, cue := range relationship.InferUserCues(text) {
@@ -156,6 +168,7 @@ func userTurnMemoryMoments(msg MessageRequest, response Response) []memory.Momen
 		})
 	}
 	for index := range moments {
+		moments[index].ID = stableMomentID(msg.UserID, msg.MatchID, source, moments[index].Kind)
 		moments[index].MatchID = msg.MatchID
 	}
 	return moments
@@ -177,11 +190,13 @@ func matchEventMemoryMoment(req MatchEventRequest) (memory.Moment, bool) {
 	if occurred.IsZero() {
 		occurred = time.Now().UTC()
 	}
+	occurred = occurred.UTC()
 	content := fmt.Sprintf("比赛事件[%s]：%s", label, strings.TrimSpace(event.Description))
 	if event.TeamName != "" && req.Snapshot.HomeTeam != "" {
 		content = fmt.Sprintf("比赛事件[%s]：%s，%s（%s 对阵 %s）", label, event.TeamName, strings.TrimSpace(event.Description), req.Snapshot.HomeTeam, req.Snapshot.AwayTeam)
 	}
 	return memory.Moment{
+		ID:             stableMomentID(req.UserID, event.MatchID, matchstate.DeliveryKey(event), memory.MomentMatchEvent),
 		UserID:         req.UserID,
 		Kind:           memory.MomentMatchEvent,
 		Content:        content,

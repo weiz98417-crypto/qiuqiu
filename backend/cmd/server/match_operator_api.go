@@ -291,6 +291,12 @@ func handleMatchAPIWithOperatorAuth(store matchstate.Repository, traceReader com
 // 行为差异（已知路径错方法 → 405 等）统一记录在 router.go。
 func matchRoutes(m matchAPI) []route {
 	return []route{
+		{method: http.MethodGet, pattern: "/api/matches/{matchId}/compositions", scope: auth.ScopeOperatorTraceRead, handler: m.handleCompositions},
+		{method: http.MethodGet, pattern: "/api/matches/{matchId}/compositions/{compositionId}", scope: auth.ScopeOperatorTraceRead, handler: m.handleComposition},
+		{method: http.MethodGet, pattern: "/api/matches/{matchId}/compositions/{compositionId}/revisions", scope: auth.ScopeOperatorTraceRead, handler: m.handleCompositionHistory},
+		{method: http.MethodPost, pattern: "/api/matches/{matchId}/compositions/preview", scope: auth.ScopeOperatorMatchWrite, handler: m.handleCompositionPreview},
+		{method: http.MethodPost, pattern: "/api/matches/{matchId}/compositions", scope: auth.ScopeOperatorMatchWrite, handler: m.handleCompositionPublish},
+		{method: http.MethodPost, pattern: "/api/matches/{matchId}/compositions/{compositionId}/revisions", scope: auth.ScopeOperatorFactCorrect, handler: m.handleCompositionPublish},
 		{method: http.MethodGet, pattern: "/api/matches/{matchId}/interaction", scope: auth.ScopeOperatorTraceRead, handler: m.handleInteraction},
 		{method: http.MethodPost, pattern: "/api/matches/{matchId}/start", scope: auth.ScopeOperatorMatchWrite, handler: m.handleStart},
 		{method: http.MethodPost, pattern: "/api/matches/{matchId}/reset", scope: auth.ScopeOperatorMatchWrite, handler: m.handleReset},
@@ -303,6 +309,7 @@ func matchRoutes(m matchAPI) []route {
 		{method: http.MethodGet, pattern: "/api/matches/{matchId}/automation", scope: auth.ScopeOperatorTraceRead, handler: m.handleGetAutomation},
 		{method: http.MethodPost, pattern: "/api/matches/{matchId}/automation", scope: auth.ScopeOperatorMatchWrite, handler: m.handleSetAutomation},
 		{method: http.MethodGet, pattern: "/api/matches/{matchId}/clock", handler: m.handleGetClock},
+		{method: http.MethodGet, pattern: "/api/matches/{matchId}/clock/history", scope: auth.ScopeOperatorTraceRead, handler: m.handleClockHistory},
 		{method: http.MethodPatch, pattern: "/api/matches/{matchId}/clock", scope: auth.ScopeOperatorMatchWrite, handler: m.handlePatchClock},
 		{method: http.MethodPost, pattern: "/api/matches/{matchId}/drafts/voice/publish", scope: auth.ScopeOperatorMatchWrite, handler: m.handleVoiceDraftPublish},
 		{method: http.MethodPost, pattern: "/api/matches/{matchId}/drafts/voice", scope: auth.ScopeOperatorMatchWrite, handler: m.handleVoiceDraft},
@@ -375,6 +382,7 @@ func (m matchAPI) handleInteraction(w http.ResponseWriter, r *http.Request) {
 		"journey":         interaction.ProjectJourney(projectionEvents), "audit": evals.AuditInteractions(projectionEvents),
 	})
 }
+
 // handleStart 布阵开赛：重置比赛状态后写入新配置（幂等写）。
 func (m matchAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
@@ -442,6 +450,7 @@ func (m matchAPI) handleReset(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 }
+
 // handleSourcesStatus 报告当前活跃信号源。
 func (m matchAPI) handleSourcesStatus(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
@@ -531,6 +540,7 @@ func (m matchAPI) handleSetAutomation(w http.ResponseWriter, r *http.Request) {
 		return operatorwrite.JSONResponse(http.StatusOK, map[string]interface{}{"policy": saved})
 	})
 }
+
 // handleGetClock 公开可降级读：匿名拿公开视图，持 TraceRead 的运营拿完整
 // 视图（判定在方法内用 authz.view，与迁移前一致）。
 func (m matchAPI) handleGetClock(w http.ResponseWriter, r *http.Request) {
@@ -567,17 +577,56 @@ func (m matchAPI) handlePatchClock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command.Source = "operator"
-	executeOperatorWrite(w, r, m.operatorWrites, matchID, "match.clock", body, func(_ context.Context) (operatorwrite.Response, error) {
-		clock, err := clockStore.SetClock(matchID, command)
+	operator, ok := operatorClaims(m.authz, w, r)
+	if !ok {
+		return
+	}
+	command.OperatorID = operator.Subject
+	executeOperatorWrite(w, r, m.operatorWrites, matchID, "match.clock", body, func(ctx context.Context) (operatorwrite.Response, error) {
+		var clock matchstate.MatchClock
+		var err error
+		if transactional, ok := m.store.(interface {
+			SetClockOperator(context.Context, string, matchstate.ClockCommand) (matchstate.MatchClock, error)
+		}); ok {
+			clock, err = transactional.SetClockOperator(ctx, matchID, command)
+		} else {
+			clock, err = clockStore.SetClock(matchID, command)
+		}
 		if err != nil {
 			return operatorwrite.Response{}, matchStateWriteError(err)
 		}
+		var snapshot matchstate.Snapshot
+		if transactional, ok := m.store.(matchstate.OperatorTransactionRepository); ok {
+			snapshot, err = transactional.PublicSnapshotOperator(ctx, matchID)
+		} else {
+			snapshot = m.store.PublicSnapshot(matchID)
+		}
+		if err != nil {
+			return operatorwrite.Response{}, err
+		}
 		return operatorwrite.JSONResponse(http.StatusOK, map[string]interface{}{
 			"clock":    clock,
-			"snapshot": m.store.PublicSnapshot(matchID),
+			"snapshot": snapshot,
 		})
 	})
 }
+
+func (m matchAPI) handleClockHistory(w http.ResponseWriter, r *http.Request) {
+	s, ok := m.store.(interface {
+		ClockHistory(context.Context, string) ([]matchstate.ClockOperation, error)
+	})
+	if !ok {
+		http.Error(w, "计时历史暂不可用", http.StatusNotImplemented)
+		return
+	}
+	history, err := s.ClockHistory(r.Context(), r.PathValue("matchId"))
+	if err != nil {
+		writeMatchStateError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"operations": history})
+}
+
 // handleVoiceDraftPublish 把语音草稿直发为确认事实（45s 上游预算，幂等写）。
 func (m matchAPI) handleVoiceDraftPublish(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
@@ -671,6 +720,7 @@ func (m matchAPI) handleVoiceDraft(w http.ResponseWriter, r *http.Request) {
 		return operatorwrite.JSONResponse(http.StatusOK, result)
 	})
 }
+
 // handleFactConfirm/Revoke/Reconcile 是事实状态迁移的三个端点形态：原
 // switch 里同一 case 以 parts[3] 分流（未知动作落 404），现在由注册表的
 // 三条字面量 pattern 各自接住，语义等价。
@@ -821,6 +871,7 @@ func (m matchAPI) handleFactRevisions(w http.ResponseWriter, r *http.Request) {
 		"revisions": m.store.FactRevisions(matchID, r.PathValue("factId")),
 	})
 }
+
 // handleGetConfig 公开可降级读：匿名视图抹掉 integrity 审计细节。
 func (m matchAPI) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
@@ -892,6 +943,7 @@ func (m matchAPI) handleSetLifecycle(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 }
+
 // handleGetEvents 公开可降级读：匿名拿公开事件流，持 TraceRead 的运营额外
 // 拿到审计事件与冲突列表。
 func (m matchAPI) handleGetEvents(w http.ResponseWriter, r *http.Request) {
@@ -929,6 +981,7 @@ func (m matchAPI) handleGetState(w http.ResponseWriter, r *http.Request) {
 		"snapshot": snapshot,
 	})
 }
+
 // handleListTraces 列出某比赛的 companion traces（interaction ledger 优先），
 // 支持 limit 与 citation=<prefix> 过滤。
 func (m matchAPI) handleListTraces(w http.ResponseWriter, r *http.Request) {

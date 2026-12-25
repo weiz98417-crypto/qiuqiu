@@ -12,6 +12,7 @@ import ConsolePageShell from '../components/ConsolePageShell';
 import TtsSupplyCard from '../components/TtsSupplyCard';
 
 const MATCH_STATE_LABELS: Record<string, { label: string; color: string }> = {
+  scheduled: { label: '未开始', color: 'default' },
   live: { label: '直播中', color: 'processing' },
   pre_match: { label: '赛前', color: 'default' },
   halftime: { label: '中场', color: 'default' },
@@ -24,7 +25,7 @@ const matchColumns: ColumnsType<ConsoleMatch> = [
     dataIndex: 'matchId',
     key: 'matchId',
     render: (matchId: string) => (
-      <Link to={`/console/match/${matchId}`}>
+      <Link to={`/console/match/${encodeURIComponent(matchId)}/director`}>
         <code>{matchId}</code>
       </Link>
     ),
@@ -54,9 +55,9 @@ function cellBorder(style: React.CSSProperties): React.CSSProperties {
 }
 
 export default function Overview() {
-  const { data, loading, error, reload } = useAsync<OverviewData>(() => consoleApi.overview(), []);
+  const { data, loading, error, reload } = useAsync<OverviewData>((signal) => consoleApi.overview(signal), []);
   const health = useAsync(
-    () => clientHealthApi.snapshot(),
+    (signal) => clientHealthApi.snapshot(signal),
     [],
   );
 
@@ -81,30 +82,30 @@ export default function Overview() {
   return (
     <ConsolePageShell
       title="运营概览"
-      error={error}
+      error={error || health.error}
       errorTitle="概览加载失败"
-      loading={loading}
-      onReload={reload}
+      loading={loading || health.loading}
+      onReload={() => { void reload(); void health.reload(); }}
     >
       <Row gutter={[16, 16]}>
         {/* 一格 · 活跃比赛 */}
-        <Col span={12}>
-          <Card data-cell="matches" title="活跃比赛" style={cellBorder({ height: '100%' })}>
+        <Col xs={24} xxl={12}>
+          <Card data-cell="matches" title="比赛列表" style={cellBorder({ height: '100%' })}>
             <Table<ConsoleMatch>
               size="small"
               rowKey="matchId"
               columns={matchColumns}
               dataSource={matchRows}
               pagination={false}
-              locale={{ emptyText: <Empty description="暂无活跃比赛" imageStyle={{ height: 48 }} /> }}
+              locale={{ emptyText: <Empty description="暂无比赛" imageStyle={{ height: 48 }} /> }}
             />
           </Card>
         </Col>
 
         {/* 二格 · 在线会话 + 三格 · 话题老化 */}
-        <Col span={12}>
+        <Col xs={24} xxl={12}>
           <Row gutter={[16, 16]}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Card data-cell="sessions" title="在线会话" style={cellBorder({ height: '100%' })}>
                 <Statistic value={data?.onlineSessions ?? 0} suffix="个会话在线" loading={loading} />
                 <div style={{ marginTop: 8 }}>
@@ -112,7 +113,7 @@ export default function Overview() {
                 </div>
               </Card>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Card data-cell="aging" title="话题老化" style={cellBorder({ height: '100%' })}>
                 <Row gutter={8}>
                   <Col span={8}>
@@ -142,11 +143,11 @@ export default function Overview() {
                   ) : null
                 }
               >
-                <Row gutter={16} align="middle">
-                  <Col span={6}>
-                    <Statistic title="积压深度" value={memory?.backlogDepth ?? 0} loading={loading} />
+                <Row gutter={[16, 16]} align="middle">
+                  <Col span={24}>
+                    <Statistic title="积压总量（含停放）" value={memory?.backlogDepth ?? 0} loading={loading} />
                   </Col>
-                  <Col span={18}>
+                  <Col span={24}>
                     <div style={{ marginBottom: 4, color: '#AAB4C0', fontSize: 12 }}>最近审计</div>
                     <Table<AuditRow>
                       size="small"
@@ -154,7 +155,8 @@ export default function Overview() {
                       columns={auditColumns}
                       dataSource={memory?.recentAudit ?? []}
                       pagination={false}
-                      scroll={{ y: 160 }}
+                      tableLayout="fixed"
+                      scroll={{ x: 640, y: 160 }}
                       locale={{ emptyText: <Empty description="暂无审计记录" imageStyle={{ height: 40 }} /> }}
                     />
                   </Col>
@@ -165,7 +167,7 @@ export default function Overview() {
         </Col>
 
         {/* 五格 · 最近主动引用 + 六格 · 词汇漏斗 */}
-        <Col span={12}>
+        <Col xs={24} xxl={12}>
           <Card
             data-cell="proactive"
             title="最近主动引用"
@@ -173,13 +175,14 @@ export default function Overview() {
             style={cellBorder({ height: '100%' })}
           >
             <List
+              className="overview-citations"
               size="small"
               dataSource={data?.recentProactive ?? []}
               locale={{ emptyText: <Empty description="暂无主动引用记录" imageStyle={{ height: 48 }} /> }}
               renderItem={(item) => (
                 <List.Item
                   actions={[
-                    <Link key="match" to={`/console/match/${item.matchId}`}>
+                    <Link key="match" to={`/console/match/${encodeURIComponent(item.matchId)}/director`}>
                       比赛 {item.matchId}
                     </Link>,
                   ]}
@@ -198,11 +201,11 @@ export default function Overview() {
             />
           </Card>
         </Col>
-        <Col span={12}>
+        <Col xs={24} xxl={12}>
           {/* intent-router C3 词汇漏斗：没接明白率 + top unroutable 样本 */}
           <Card data-cell="router-funnel" title="词汇漏斗（没接明白）" style={cellBorder({ height: '100%' })}>
-            <Row gutter={16}>
-              <Col span={6}>
+            <Row gutter={[16, 16]}>
+              <Col span={24}>
                 <Statistic
                   title="没接明白率（24h）"
                   value={((data?.router?.unknownRate ?? 0) * 100).toFixed(1)}
@@ -213,7 +216,7 @@ export default function Overview() {
                   {data?.router?.unknownTurns ?? 0} / {data?.router?.totalTurns ?? 0} 回合
                 </div>
               </Col>
-              <Col span={18}>
+              <Col span={24}>
                 <div style={{ marginBottom: 4, color: '#AAB4C0', fontSize: 12 }}>最新没接明白样本</div>
                 <Table
                   size="small"
@@ -225,8 +228,9 @@ export default function Overview() {
                   ]}
                   dataSource={data?.router?.topUnroutable ?? []}
                   pagination={false}
-                  scroll={{ y: 160 }}
-                  locale={{ emptyText: <Empty description="暂无 unroutable 样本" imageStyle={{ height: 40 }} /> }}
+                  tableLayout="fixed"
+                  scroll={{ x: 480, y: 160 }}
+                  locale={{ emptyText: <Empty description="暂无未识别表达" imageStyle={{ height: 40 }} /> }}
                 />
               </Col>
             </Row>
@@ -234,7 +238,7 @@ export default function Overview() {
         </Col>
 
         {/* 七格 · 微反应通道观测（operations-turn-replay）：滚动 24h 发出数 vs 白名单事件数 */}
-        <Col span={12}>
+        <Col xs={24} xxl={12}>
           <Card data-cell="backchannel" title="微反应 24h" style={cellBorder({ height: '100%' })}>
             <Statistic value={data?.backchannel?.emitted ?? 0} suffix="次微反应" loading={loading} />
             <div style={{ color: '#AAB4C0', fontSize: 12 }}>
@@ -245,15 +249,15 @@ export default function Overview() {
 
         {/* 八格 · 客户端语音健康（快修 P1 观测面）：抢话误打断/降级/恢复 +
             嘴型退化。进程内遥测，重启清零；只见种类与计数,不见用户身份。 */}
-        <Col span={12}>
+        <Col xs={24} xxl={12}>
           <Card
             data-cell="client-health"
             title="客户端语音健康"
             style={cellBorder({ height: '100%' })}
             extra={<Link to="/console/observation">观测页 →</Link>}
           >
-            <Row gutter={16}>
-              <Col span={8}>
+            <Row gutter={[16, 16]}>
+              <Col xs={24} md={8}>
                 {healthCounters.length === 0 ? (
                   <Empty description="暂无健康事件" imageStyle={{ height: 40 }} />
                 ) : (
@@ -268,7 +272,7 @@ export default function Overview() {
                   ))
                 )}
               </Col>
-              <Col span={16}>
+              <Col xs={24} md={16}>
                 <div style={{ marginBottom: 4, color: '#AAB4C0', fontSize: 12 }}>最近事件</div>
                 <Table<ClientHealthEvent>
                   size="small"
@@ -276,7 +280,8 @@ export default function Overview() {
                   columns={healthColumns}
                   dataSource={health.data?.recent ?? []}
                   pagination={false}
-                  scroll={{ y: 200 }}
+                  tableLayout="fixed"
+                  scroll={{ x: 440, y: 200 }}
                   loading={health.loading}
                   locale={{ emptyText: <Empty description="暂无事件" imageStyle={{ height: 40 }} /> }}
                 />
@@ -285,7 +290,7 @@ export default function Overview() {
           </Card>
         </Col>
         {/* 九格 · 语音供给（tts-supply-switch）：三态切换+本地腿健康门控（卡自带标题） */}
-        <Col span={12}>
+        <Col xs={24} xxl={12}>
           <TtsSupplyCard />
         </Col>
       </Row>

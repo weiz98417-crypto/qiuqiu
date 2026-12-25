@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "deliver",
+  "type": "sequence",
+  "input": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\archify\\04-user-voice.json",
+  "output": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\showcase\\04-user-voice.html",
+  "specification": {
+    "sha256": "ea1162ed8d8054c62cae1302d751c789209fb46c0b92585497a40dea1e2672dc",
+    "bytes": 7087
+  },
+  "artifact": {
+    "sha256": "42e1ff27b553aefeb1eca27fe783cf2abec579cb93cbf0f7f51384fc33ff421e",
+    "bytes": 723842
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  }
+}

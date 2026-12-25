@@ -50,7 +50,7 @@ func TestAgentPlanCanBeRebuiltFromInteractionLedger(t *testing.T) {
 	agent := NewAgent(NewRepositoryMemoryTools(matchstate.NewStore())).
 		WithDirector(relationship.NewDirector(relationship.NewMemoryRepository())).
 		WithInteractionLedger(ledger)
-	now := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	plan, err := agent.Plan(context.Background(), TurnInput{
 		Kind: TurnKindUser,
 		Message: &MessageRequest{
@@ -83,7 +83,7 @@ func TestAgentRefreshesUserTurnWithOneDecisionAndStalesPriorPlan(t *testing.T) {
 	agent := NewAgent(NewRepositoryMemoryTools(store)).
 		WithDirector(relationship.NewDirector(relationship.NewMemoryRepository())).
 		WithInteractionLedger(ledger)
-	now := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	request := MessageRequest{SignalID: "fact-race", MatchID: "match-1", UserID: "user-1", Text: "现在几比几？", Now: now}
 	first, err := agent.Plan(context.Background(), TurnInput{Kind: TurnKindUser, Message: &request})
 	if err != nil {

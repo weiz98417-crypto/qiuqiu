@@ -21,6 +21,7 @@ export const threadKindLabels: Record<string, string> = {
   promise: '承诺',
   emotional_moment: '情绪时刻',
   prediction: '预测',
+  unroutable: '未识别表达',
 };
 
 export const threadStateLabels: Record<string, string> = {
@@ -47,6 +48,11 @@ export function reasonCodeLabel(code: string): string {
     delivery_interrupted: '投递打断',
     unanswered_question: '未答提问',
     promise_due: '承诺到期',
+    flush_failed: '记忆提取失败',
+    eligible: '符合恢复条件',
+    already_delivered: '已送达',
+    expired: '已过期',
+    suppressed: '已静默',
   };
   return labels[code] ?? code;
 }

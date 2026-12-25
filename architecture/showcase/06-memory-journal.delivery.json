@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "deliver",
+  "type": "workflow",
+  "input": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\archify\\06-memory-journal.json",
+  "output": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\showcase\\06-memory-journal.html",
+  "specification": {
+    "sha256": "5f56d450fdc95c7055828cc459236dde373dd9357547e44c0c5488cddc6619e8",
+    "bytes": 10513
+  },
+  "artifact": {
+    "sha256": "a2cb0871781016b2e6ecc7844d97016d785b46d0c55975ddf6213924b227ebda",
+    "bytes": 726849
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  }
+}

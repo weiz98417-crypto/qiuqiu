@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +9,57 @@ import 'package:qiuqiu/services/match_catalog_service.dart';
 import 'package:qiuqiu/theme/app_theme.dart';
 
 void main() {
+  testWidgets('login remains available while the catalog loads or fails',
+      (tester) async {
+    final response = Completer<http.Response>();
+    final service = MatchCatalogService(
+      client: MockClient((_) => response.future),
+    );
+    addTearDown(service.close);
+    var loginOpened = false;
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.dark,
+      home: MatchCatalogScreen(
+        apiBaseUrl: 'http://example.test',
+        service: service,
+        onSelected: (_) {},
+        onLogin: () => loginOpened = true,
+      ),
+    ));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, '登录'));
+    expect(loginOpened, isTrue);
+
+    response.complete(http.Response('{}', 503));
+    await tester.pumpAndSettle();
+    expect(find.text('比赛列表暂时没加载出来'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '登录'), findsOneWidget);
+  });
+
+  testWidgets('empty catalog text stays legible on the dark canvas',
+      (tester) async {
+    final service = MatchCatalogService(
+      client: MockClient((_) async => http.Response('{"matches":[]}', 200)),
+    );
+    addTearDown(service.close);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.dark,
+      home: MatchCatalogScreen(
+        apiBaseUrl: 'http://example.test',
+        service: service,
+        onSelected: (_) {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(
+        tester.widget<Text>(find.text('还没有可看的比赛')).style?.color, AppColors.ink);
+    expect(tester.widget<Text>(find.text('比赛创建后会自动出现在这里。')).style?.color,
+        AppColors.muted);
+    expect(tester.widget<Icon>(find.byIcon(Icons.sports_soccer_rounded)).color,
+        AppColors.ink);
+  });
+
   testWidgets('user can filter and select a match from the catalog',
       (tester) async {
     final service = MatchCatalogService(

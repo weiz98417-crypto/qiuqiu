@@ -1,6 +1,6 @@
 package main
 
-// 订阅展开节拍（openspec/changes/season-subscription）：每日合并扫描
+// 订阅展开节拍（openspec/changes/season-subscription）：每 12 小时合并扫描
 // 未来 14 天赛程，把活跃订阅展开成提醒簿条目（去重键 subscription+fixture，
 // Q17/Q9）。赛程源缺席时静默——展开是尽力而为，订阅记录不受影响。
 

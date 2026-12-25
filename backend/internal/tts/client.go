@@ -105,7 +105,7 @@ func (c *Client) Synthesize(ctx context.Context, text string, opts VoiceOpts) (*
 		return nil, ErrNotConfigured
 	}
 	if len(c.mockAudio) > 0 {
-		return &SynthesizeResult{AudioData: append([]byte(nil), c.mockAudio...), Duration: time.Since(start), MimeType: "audio/mpeg"}, nil
+		return &SynthesizeResult{AudioData: append([]byte(nil), c.mockAudio...), Duration: time.Since(start), MimeType: mockMimeType(c.mockAudio)}, nil
 	}
 	if strings.TrimSpace(c.apiKey) == "" {
 		return nil, ErrNotConfigured
@@ -164,6 +164,13 @@ func (c *Client) Synthesize(ctx context.Context, text string, opts VoiceOpts) (*
 		Duration:  time.Since(start),
 		MimeType:  "audio/wav",
 	}, nil
+}
+
+func mockMimeType(audio []byte) string {
+	if len(audio) >= 12 && string(audio[:4]) == "RIFF" && string(audio[8:12]) == "WAVE" {
+		return "audio/wav"
+	}
+	return "audio/mpeg"
 }
 
 // buildMiimoMessages 组装 messages：instruction 是 Miimo 唯一的风格通道，

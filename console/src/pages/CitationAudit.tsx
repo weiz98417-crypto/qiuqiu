@@ -15,7 +15,7 @@ type TraceLike = TraceRow;
 
 export default function CitationAudit() {
   // 跨比赛最近主动引用（来自概览聚合，cross-match limit 10）。
-  const overview = useAsync(() => consoleApi.overview(), []);
+  const overview = useAsync((signal) => consoleApi.overview(signal), []);
 
   // URL 预填：比赛页「去引用审计」入口带 matchId 进来。
   const [searchParams] = useSearchParams();
@@ -31,9 +31,9 @@ export default function CitationAudit() {
   const canQuery = Boolean(appliedMatchId.trim());
   // 未输入比赛 ID 时不发请求（避免 /api/matches//traces 这类无效调用）。
   const traceQuery = useAsync<{ traces: TraceRow[] }>(
-    () =>
+    (signal) =>
       canQuery
-        ? consoleApi.traces(appliedMatchId.trim(), appliedCitation, 100)
+        ? consoleApi.traces(appliedMatchId.trim(), appliedCitation, 100, signal)
         : Promise.resolve({ traces: [] }),
     [appliedMatchId, appliedCitation, canQuery],
   );
@@ -59,7 +59,7 @@ export default function CitationAudit() {
       key: 'matchId',
       width: 150,
       render: (matchId: string) =>
-        matchId ? <Link to={`/console/match/${matchId}`}>{matchId}</Link> : '—',
+        matchId ? <Link to={`/console/match/${encodeURIComponent(matchId)}/director`}>{matchId}</Link> : '—',
     },
     { title: '用户', dataIndex: 'userId', key: 'userId', width: 130 },
     {
@@ -92,6 +92,7 @@ export default function CitationAudit() {
     {
       title: '原因码',
       key: 'reasonCodes',
+      width: 260,
       render: (_, record) => (
         <Space size={4} wrap>
           {traceReasonCodes(record).length ? (
@@ -120,15 +121,20 @@ export default function CitationAudit() {
   ];
 
   const queryTraces = useCallback(() => {
+    if (matchIdInput.trim() === appliedMatchId && citationInput.trim() === appliedCitation) {
+      void traceQuery.reload();
+      return;
+    }
     setAppliedMatchId(matchIdInput.trim());
     setAppliedCitation(citationInput.trim());
-  }, [citationInput, matchIdInput]);
+  }, [citationInput, matchIdInput, appliedMatchId, appliedCitation, traceQuery.reload]);
 
   return (
     <ConsolePageShell
       title="引用审计"
       error={overview.error || traceQuery.error}
       loading={overview.loading || traceQuery.loading}
+      onReload={() => { void overview.reload(); void traceQuery.reload(); }}
     >
       <Row gutter={[16, 16]}>
         <Col span={24}>
@@ -137,12 +143,13 @@ export default function CitationAudit() {
               size="small"
               rowKey="traceId"
               columns={[
-                { title: 'Trace', dataIndex: 'traceId', render: (id: string) => <code style={{ fontSize: 12 }}>{id}</code> },
+                { title: 'Trace', dataIndex: 'traceId', width: 250, render: (id: string) => <code style={{ fontSize: 12 }}>{id}</code> },
                 {
                   title: '比赛',
                   dataIndex: 'matchId',
+                  width: 150,
                   render: (matchId: string) => (
-                    <Link to={`/console/match/${matchId}`}>{matchId}</Link>
+                    <Link to={`/console/match/${encodeURIComponent(matchId)}/director`}>{matchId}</Link>
                   ),
                 },
                 {
@@ -150,10 +157,12 @@ export default function CitationAudit() {
                   dataIndex: 'citation',
                   render: (citation: string) => <Tag color="orange">{reasonCodeLabel(citation)}</Tag>,
                 },
-                { title: '时间', dataIndex: 'createdAt', render: fmtDateTime },
+                { title: '时间', dataIndex: 'createdAt', width: 170, render: fmtDateTime },
               ]}
               dataSource={proactiveRows}
               pagination={false}
+              tableLayout="fixed"
+              scroll={{ x: 850 }}
               locale={{ emptyText: <Empty description="暂无主动引用记录" imageStyle={{ height: 48 }} /> }}
             />
           </Card>
@@ -191,6 +200,8 @@ export default function CitationAudit() {
                 columns={traceColumns}
                 dataSource={traceRows}
                 pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                tableLayout="fixed"
+                scroll={{ x: 1220 }}
                 locale={{ emptyText: <Empty description="没有匹配该引用前缀的回合" imageStyle={{ height: 48 }} /> }}
               />
             )}

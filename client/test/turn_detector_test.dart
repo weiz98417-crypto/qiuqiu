@@ -381,6 +381,7 @@ void main() {
       expect(sent.length, 1);
       expect(sent.first['type'], 'turn_query');
       expect(sent.first['utteranceId'], 'utt-1');
+      expect(sent.first['queryId'], isNotEmpty);
       expect(sent.first['text'], '我觉得裁判这次吹得');
       // 在途单飞：不重发。
       expect(model.call(ctx(700)), isNull);
@@ -408,10 +409,16 @@ void main() {
       model.noteText(utteranceId: 'utt-1', text: '好进了');
       expect(model.call(ctx(600)), isNull);
       // 错话轮结果：不回填。
-      model.acceptResult(utteranceId: 'utt-2', isComplete: true);
+      model.acceptResult(
+          utteranceId: 'utt-2',
+          queryId: sent.last['queryId'] as String,
+          isComplete: true);
       expect(model.call(ctx(700)), isNull);
       // 本话轮结果：回填后文本不变期间重复咨询取同一结论，不重发请求。
-      model.acceptResult(utteranceId: 'utt-1', isComplete: false);
+      model.acceptResult(
+          utteranceId: 'utt-1',
+          queryId: sent.last['queryId'] as String,
+          isComplete: false);
       expect(model.call(ctx(700)), isFalse);
       expect(model.call(ctx(1200)), isFalse);
       expect(sent.length, 1);
@@ -426,7 +433,10 @@ void main() {
       model.beginUtterance('utt-1');
       model.noteText(utteranceId: 'utt-1', text: '好进了');
       expect(model.call(ctx(600)), isNull);
-      model.acceptResult(utteranceId: 'utt-1', isComplete: null);
+      model.acceptResult(
+          utteranceId: 'utt-1',
+          queryId: sent.last['queryId'] as String,
+          isComplete: null);
       // 粘滞：越过节流窗也只回 null，不重发。
       expect(model.call(ctx(1200)), isNull);
       expect(sent.length, 1);
@@ -475,7 +485,10 @@ void main() {
       model.beginUtterance('utt-1');
       model.noteText(utteranceId: 'utt-1', text: '好进了');
       expect(model.call(ctx(600)), isNull); // 查询 1
-      model.acceptResult(utteranceId: 'utt-1', isComplete: false);
+      model.acceptResult(
+          utteranceId: 'utt-1',
+          queryId: sent.last['queryId'] as String,
+          isComplete: false);
       expect(model.call(ctx(700)), isFalse); // 否决 1
       expect(model.call(ctx(2100)), isFalse); // 否决 2
       // 第 3 次咨询：连续否决超限，null 下探静默档，且不重发请求。
@@ -495,7 +508,10 @@ void main() {
       model.beginUtterance('utt-1');
       model.noteText(utteranceId: 'utt-1', text: '好进了');
       expect(model.call(ctx(600)), isNull);
-      model.acceptResult(utteranceId: 'utt-1', isComplete: true);
+      model.acceptResult(
+          utteranceId: 'utt-1',
+          queryId: sent.last['queryId'] as String,
+          isComplete: true);
       // 文本未变：结论仍有效，直接消费。
       model.noteText(utteranceId: 'utt-1', text: '好进了');
       expect(model.call(ctx(600)), isTrue);

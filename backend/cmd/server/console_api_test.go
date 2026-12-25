@@ -24,6 +24,7 @@ import (
 	"qiuqiu/internal/observation"
 	"qiuqiu/internal/operatorauth"
 	"qiuqiu/internal/operatorwrite"
+	"qiuqiu/internal/proactive"
 	"qiuqiu/internal/relationship"
 )
 
@@ -45,6 +46,7 @@ type consoleHarness struct {
 	operators    *operatorauth.MemoryStore
 	ring         *interruptionRing
 	clientHealth *observation.ClientHealthLedger
+	reminders    *proactive.MemoryStore
 	console      http.HandlerFunc
 	matchAPI     http.HandlerFunc
 }
@@ -62,6 +64,7 @@ func newConsoleHarness(t *testing.T) *consoleHarness {
 		operators:    operatorauth.NewMemoryStore(),
 		ring:         newInterruptionRing(),
 		clientHealth: observation.NewClientHealthLedger(),
+		reminders:    proactive.NewMemoryStore(),
 	}
 	harness.queue = memory.NewQueue(memory.NewMemobase(memory.MemobaseConfig{}), nil, nil,
 		memory.WithThreads(harness.fakeThreads), memory.WithPortraitOverlays(harness.overlays))
@@ -71,6 +74,7 @@ func newConsoleHarness(t *testing.T) *consoleHarness {
 		cfg: harness.cfg, authz: authz, matches: harness.store, traces: harness.traces,
 		sessions: harness.sessions, memories: harness.queue, operators: harness.operators,
 		writes: writes, interruptions: harness.ring, clientHealth: harness.clientHealth,
+		reminders: harness.reminders,
 	})
 	harness.matchAPI = handleMatchAPIWithOperatorAuth(harness.store, harness.traces, harness.traces, harness.cfg, nil,
 		nil, nil, nil, authz, writes)
@@ -722,5 +726,39 @@ func TestConsoleClientHealth(t *testing.T) {
 	// 隐私哨兵:裁剪面只有种类/时间/比赛,响应体不出现任何用户身份形状。
 	if strings.Contains(recorder.Body.String(), "user") || strings.Contains(recorder.Body.String(), "userId") {
 		t.Fatalf("response leaks user identity: %s", recorder.Body.String())
+	}
+}
+
+func TestConsoleDomainRecoveryScopesAndIdempotency(t *testing.T) {
+	harness := newConsoleHarness(t)
+	harness.seedOperators(t)
+	if got := doConsoleRequest(t, consoleRequest{method: http.MethodGet, path: "/api/console/recovery", handler: harness.console}); got.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous recovery = %d, want 401", got.Code)
+	}
+	read := doConsoleRequest(t, consoleRequest{method: http.MethodGet, path: "/api/console/recovery", token: consoleAuditorToken, handler: harness.console})
+	if read.Code != http.StatusOK {
+		t.Fatalf("auditor recovery read = %d, want 200", read.Code)
+	}
+	var snapshot struct {
+		Domains map[string]struct {
+			Due      int `json:"due"`
+			Eligible int `json:"eligible"`
+		} `json:"domains"`
+	}
+	decodeConsoleJSON(t, read, &snapshot)
+	if _, ok := snapshot.Domains["memory_backlog"]; !ok {
+		t.Fatalf("recovery domains = %v, missing memory_backlog", snapshot.Domains)
+	}
+	if _, ok := snapshot.Domains["match_fact"]; !ok {
+		t.Fatalf("recovery domains = %v, missing match_fact", snapshot.Domains)
+	}
+	if got := doConsoleRequest(t, consoleRequest{method: http.MethodPost, path: "/api/console/recovery/memory-backlog", token: consoleAuditorToken, body: `{"limit":1}`, idempotencyKey: "recovery-auditor", handler: harness.console}); got.Code != http.StatusForbidden {
+		t.Fatalf("auditor recovery write = %d, want 403", got.Code)
+	}
+	if got := doConsoleRequest(t, consoleRequest{method: http.MethodPost, path: "/api/console/recovery/memory-backlog", token: consoleDirectorToken, body: `{"limit":1}`, handler: harness.console}); got.Code != http.StatusBadRequest {
+		t.Fatalf("missing idempotency key = %d, want 400", got.Code)
+	}
+	if got := doConsoleRequest(t, consoleRequest{method: http.MethodPost, path: "/api/console/recovery/memory-backlog", token: consoleDirectorToken, body: `{"limit":1}`, idempotencyKey: "recovery-no-store", handler: harness.console}); got.Code != http.StatusNotImplemented {
+		t.Fatalf("unsupported recovery = %d, want 501", got.Code)
 	}
 }

@@ -3,6 +3,7 @@ package matchstate
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,8 +143,9 @@ func (s *PostgresStore) publishOutbox(ctx context.Context, aggregateID string) (
 	var id int64
 	var payload []byte
 	var attempts int
+	var aggregateType string
 	query := `
-		SELECT id, payload, attempts
+		SELECT id, payload, attempts, aggregate_type
 		FROM outbox_messages
 		WHERE status = 'pending' AND next_attempt_at <= now()`
 	args := []any{}
@@ -155,7 +157,7 @@ func (s *PostgresStore) publishOutbox(ctx context.Context, aggregateID string) (
 		ORDER BY attempts DESC, created_at ASC, id ASC
 		FOR UPDATE SKIP LOCKED
 		LIMIT 1`
-	err = tx.QueryRow(ctx, query, args...).Scan(&id, &payload, &attempts)
+	err = tx.QueryRow(ctx, query, args...).Scan(&id, &payload, &attempts, &aggregateType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -174,6 +176,9 @@ func (s *PostgresStore) publishOutbox(ctx context.Context, aggregateID string) (
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
+	if aggregateType == "match_clock" {
+		return true, s.publishClockOutbox(ctx, id, payload)
+	}
 	var event MatchEvent
 	if err := json.Unmarshal(payload, &event); err != nil {
 		_, updateErr := s.pool.Exec(ctx, `
@@ -186,13 +191,47 @@ func (s *PostgresStore) publishOutbox(ctx context.Context, aggregateID string) (
 		}
 		return true, err
 	}
+	publication, err := s.pool.Begin(ctx)
+	if err != nil {
+		return true, err
+	}
+	defer publication.Rollback(ctx)
+	if err := lockMatchMutation(ctx, publication, event.MatchID); err != nil {
+		return true, err
+	}
+	var publicationStatus string
+	var publicationAttempts int
+	if err := publication.QueryRow(ctx, `SELECT status,attempts FROM outbox_messages WHERE id=$1 FOR UPDATE`, id).Scan(&publicationStatus, &publicationAttempts); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return true, nil
+		}
+		return true, err
+	}
+	if publicationStatus != "pending" || publicationAttempts != attempts {
+		return true, nil
+	}
+	var current bool
+	if event.Publication != nil {
+		err = publication.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM composition_heads WHERE match_id=$1 AND id=$2 AND revision=$3 AND status <> 'candidate')`, event.MatchID, event.Publication.CompositionID, event.Publication.CompositionRevision).Scan(&current)
+	} else {
+		err = publication.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM match_events WHERE id=$1 AND match_id=$2 AND status='active' AND fact_revision=$3 AND fact_status=$4)`, event.ID, event.MatchID, event.FactRevision, event.FactStatus).Scan(&current)
+	}
+	if err != nil {
+		return true, err
+	}
+	if !current {
+		if _, err := publication.Exec(ctx, `UPDATE outbox_messages SET status='failed',last_error='stale_fact_revision',updated_at=now() WHERE id=$1`, id); err != nil {
+			return true, err
+		}
+		return true, publication.Commit(ctx)
+	}
 	if err := s.outboxPublisher(event); err != nil {
 		delay := time.Duration(1<<min(attempts-1, 6)) * time.Second
 		status := "pending"
 		if attempts >= 10 {
 			status = "failed"
 		}
-		_, updateErr := s.pool.Exec(ctx, `
+		_, updateErr := publication.Exec(ctx, `
 			UPDATE outbox_messages
 			SET status = $2, next_attempt_at = $3, last_error = $4, updated_at = now()
 			WHERE id = $1
@@ -200,14 +239,20 @@ func (s *PostgresStore) publishOutbox(ctx context.Context, aggregateID string) (
 		if updateErr != nil {
 			return true, updateErr
 		}
+		if commitErr := publication.Commit(ctx); commitErr != nil {
+			return true, commitErr
+		}
 		return true, err
 	}
-	_, err = s.pool.Exec(ctx, `
+	_, err = publication.Exec(ctx, `
 		UPDATE outbox_messages
 		SET status = 'published', published_at = now(), last_error = '', updated_at = now()
 		WHERE id = $1
 	`, id)
-	return true, err
+	if err != nil {
+		return true, err
+	}
+	return true, publication.Commit(ctx)
 }
 
 func (s *PostgresStore) kickOutbox(events ...MatchEvent) {
@@ -355,49 +400,11 @@ func (s *PostgresStore) SetAutomation(matchID string, policy AutomationPolicy) (
 }
 
 func (s *PostgresStore) Config(matchID string) MatchConfig {
-	ctx := context.Background()
-	var config MatchConfig
-	var kickoff *time.Time
-	var automationJSON []byte
-	var statsJSON []byte
-	var integrityJSON []byte
-	var updatedAt time.Time
-	var lifecycle string
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, home_team, away_team, competition, kickoff, round, venue, referee,
-			home_coach, away_coach, home_formation, away_formation, stats,
-			automation, integrity, lifecycle, updated_at
-		FROM matches
-		WHERE id = $1
-	`, matchID).Scan(
-		&config.MatchID, &config.HomeTeam, &config.AwayTeam, &config.Competition, &kickoff,
-		&config.Round, &config.Venue, &config.Referee, &config.HomeCoach, &config.AwayCoach,
-		&config.HomeFormation, &config.AwayFormation, &statsJSON, &automationJSON, &integrityJSON,
-		&lifecycle, &updatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return normalizeConfig(matchID, MatchConfig{})
-	}
+	config, err := readMatchConfig(context.Background(), s.pool, matchID)
 	if err != nil {
 		return normalizeConfig(matchID, MatchConfig{})
 	}
-	if kickoff != nil {
-		config.Kickoff = kickoff.Format(time.RFC3339)
-	}
-	if len(automationJSON) > 0 {
-		_ = json.Unmarshal(automationJSON, &config.Automation)
-	}
-	if len(statsJSON) > 0 {
-		_ = json.Unmarshal(statsJSON, &config.Stats)
-	}
-	if len(integrityJSON) > 0 {
-		_ = json.Unmarshal(integrityJSON, &config.Integrity)
-	}
-	config.UpdatedAt = updatedAt.UTC().Format(time.RFC3339Nano)
-	config.Lifecycle = lifecycle
-	config.HomePlayers = s.players(ctx, matchID, "home")
-	config.AwayPlayers = s.players(ctx, matchID, "away")
-	return normalizeConfig(matchID, config)
+	return config
 }
 
 func (s *PostgresStore) Lifecycle(matchID string) string {
@@ -495,43 +502,73 @@ func (s *PostgresStore) Clock(matchID string) MatchClock {
 	matchID = strings.TrimSpace(matchID)
 	clock := defaultMatchClock(matchID)
 	var anchorAt *time.Time
+	var metadata []byte
 	err := s.pool.QueryRow(context.Background(), `
-		SELECT period, elapsed_seconds, running, anchor_at, source, version, updated_at
+		SELECT period, elapsed_seconds, running, anchor_at, source, version, updated_at, metadata
 		FROM match_clocks
 		WHERE match_id = $1
-	`, matchID).Scan(&clock.Period, &clock.ElapsedSeconds, &clock.Running, &anchorAt, &clock.Source, &clock.Version, &clock.UpdatedAt)
+	`, matchID).Scan(&clock.Period, &clock.ElapsedSeconds, &clock.Running, &anchorAt, &clock.Source, &clock.Version, &clock.UpdatedAt, &metadata)
 	if errors.Is(err, pgx.ErrNoRows) || err != nil {
 		return clock
 	}
+	_ = json.Unmarshal(metadata, &clock)
 	clock.AnchorAt = anchorAt
 	return normalizeMatchClock(matchID, clock)
 }
 
 func (s *PostgresStore) SetClock(matchID string, command ClockCommand) (MatchClock, error) {
-	ctx := context.Background()
+	return s.SetClockOperator(context.Background(), matchID, command)
+}
+
+func (s *PostgresStore) SetClockOperator(ctx context.Context, matchID string, command ClockCommand) (MatchClock, error) {
 	matchID = strings.TrimSpace(matchID)
 	if matchID == "" {
 		return MatchClock{}, fmt.Errorf("%w: matchId is required", ErrInvalid)
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, owned, err := s.beginMutation(ctx)
 	if err != nil {
 		return MatchClock{}, err
 	}
-	defer tx.Rollback(ctx)
-	if err := ensureMatch(ctx, tx, matchID, s.Config(matchID)); err != nil {
+	defer rollbackOwnedMutation(ctx, tx, owned)
+	config, err := readMatchConfig(ctx, tx, matchID)
+	if err != nil {
 		return MatchClock{}, err
+	}
+	if err := ensureMatch(ctx, tx, matchID, config); err != nil {
+		return MatchClock{}, err
+	}
+	if err := lockMatchMutation(ctx, tx, matchID); err != nil {
+		return MatchClock{}, err
+	}
+	if command.CommandID != "" {
+		var hash string
+		var result []byte
+		err := tx.QueryRow(ctx, `SELECT payload_hash,result FROM match_clock_operations WHERE match_id=$1 AND command_id=$2`, matchID, command.CommandID).Scan(&hash, &result)
+		if err == nil {
+			if hash != clockCommandHash(command) {
+				return MatchClock{}, ErrClockVersionConflict
+			}
+			var prior MatchClock
+			err = json.Unmarshal(result, &prior)
+			return prior, err
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return MatchClock{}, err
+		}
 	}
 	current := defaultMatchClock(matchID)
 	var anchorAt *time.Time
+	var metadata []byte
 	err = tx.QueryRow(ctx, `
-		SELECT period, elapsed_seconds, running, anchor_at, source, version, updated_at
+		SELECT period, elapsed_seconds, running, anchor_at, source, version, updated_at, metadata
 		FROM match_clocks
 		WHERE match_id = $1
 		FOR UPDATE
-	`, matchID).Scan(&current.Period, &current.ElapsedSeconds, &current.Running, &anchorAt, &current.Source, &current.Version, &current.UpdatedAt)
+	`, matchID).Scan(&current.Period, &current.ElapsedSeconds, &current.Running, &anchorAt, &current.Source, &current.Version, &current.UpdatedAt, &metadata)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return MatchClock{}, err
 	}
+	_ = json.Unmarshal(metadata, &current)
 	current.AnchorAt = anchorAt
 	next, err := applyClockCommand(current, command, time.Now())
 	if err != nil {
@@ -539,6 +576,25 @@ func (s *PostgresStore) SetClock(matchID string, command ClockCommand) (MatchClo
 	}
 	if next.Version == current.Version {
 		return next, nil
+	}
+	phase := phaseClockFact(current, &next, command, next.UpdatedAt)
+	if phase != nil {
+		if err := insertEvent(ctx, tx, phase); err != nil {
+			return MatchClock{}, err
+		}
+		formal, err := json.Marshal(phase.FormalOutcome)
+		if err != nil {
+			return MatchClock{}, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE match_events SET formal_outcome=$2 WHERE id=$1`, phase.ID, formal); err != nil {
+			return MatchClock{}, err
+		}
+		if err := insertFactRevision(ctx, tx, *phase); err != nil {
+			return MatchClock{}, err
+		}
+		if err := enqueueMatchEvent(ctx, tx, *phase); err != nil {
+			return MatchClock{}, err
+		}
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO match_clocks (match_id, period, elapsed_seconds, running, anchor_at, source, version, updated_at)
@@ -555,10 +611,32 @@ func (s *PostgresStore) SetClock(matchID string, command ClockCommand) (MatchClo
 	if err != nil {
 		return MatchClock{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	metadata, err = json.Marshal(struct {
+		Minimum *int            `json:"minimumStoppageSeconds,omitempty"`
+		Last    *ClockOperation `json:"lastOperation,omitempty"`
+	}{next.MinimumStoppageSeconds, next.LastOperation})
+	if err != nil {
 		return MatchClock{}, err
 	}
-	s.publishClock(next)
+	if _, err = tx.Exec(ctx, `UPDATE match_clocks SET metadata=$2 WHERE match_id=$1`, matchID, metadata); err != nil {
+		return MatchClock{}, err
+	}
+	result, _ := json.Marshal(next)
+	if _, err = tx.Exec(ctx, `INSERT INTO match_clock_operations(match_id,version,command_id,payload_hash,result) VALUES($1,$2,NULLIF($3,''),$4,$5)`, matchID, next.Version, command.CommandID, clockCommandHash(command), result); err != nil {
+		return MatchClock{}, err
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO outbox_messages(aggregate_type,aggregate_id,event_type,payload,status,next_attempt_at,created_at,updated_at) VALUES('match_clock',$1,'match_clock.changed',$2,'pending',now(),now(),now()) ON CONFLICT(aggregate_type,aggregate_id) DO NOTHING`, fmt.Sprintf("%s:%d", matchID, next.Version), result); err != nil {
+		return MatchClock{}, err
+	}
+	if err := commitOwnedMutation(ctx, tx, owned); err != nil {
+		return MatchClock{}, err
+	}
+	if owned {
+		s.publishClock(next)
+		if phase != nil {
+			s.kickOutbox(*phase)
+		}
+	}
 	return next, nil
 }
 
@@ -804,7 +882,11 @@ func (s *PostgresStore) correct(ctx context.Context, matchID, eventID string, re
 		return MatchEvent{}, Snapshot{}, err
 	}
 	config := s.Config(matchID)
-	commandInput := FactLedgerProjectInput{MatchID: matchID, Events: events, Config: config, Clock: s.Clock(matchID), Now: time.Now()}
+	factVersion, err := matchFactVersionInTransaction(ctx, tx, matchID)
+	if err != nil {
+		return MatchEvent{}, Snapshot{}, err
+	}
+	commandInput := FactLedgerProjectInput{MatchFactVersion: factVersion, MatchID: matchID, Events: events, Config: config, Clock: s.Clock(matchID), Now: time.Now()}
 	result, err := (FactLedgerEngine{}).Correct(commandInput, eventID, replacement, newEventID(), 0)
 	if err != nil {
 		return MatchEvent{}, Snapshot{}, err
@@ -827,6 +909,9 @@ func (s *PostgresStore) correct(ctx context.Context, matchID, eventID string, re
 		return MatchEvent{}, Snapshot{}, err
 	}
 	if err := insertParticipants(ctx, tx, replacement.ID, replacement.Participants); err != nil {
+		return MatchEvent{}, Snapshot{}, err
+	}
+	if err := persistMatchFactVersion(ctx, tx, matchID, result.MatchFactVersion); err != nil {
 		return MatchEvent{}, Snapshot{}, err
 	}
 	if err := insertFactRevision(ctx, tx, replacement); err != nil {
@@ -930,41 +1015,15 @@ func (s *PostgresStore) PublicEvents(matchID string) []MatchEvent {
 }
 
 func (s *PostgresStore) PublicSnapshot(matchID string) Snapshot {
-	events, err := s.events(context.Background(), matchID, true)
+	snapshot, err := s.compositionSnapshot(context.Background(), matchID)
 	if err != nil {
-		return buildLegacySnapshot(matchID, nil, s.Config(matchID), s.Clock(matchID), time.Now())
+		return failedPublicProjection(FactLedgerProjectInput{MatchID: matchID, Config: s.Config(matchID), Clock: s.Clock(matchID), Now: time.Now()}).Snapshot
 	}
-	config := s.Config(matchID)
-	clock := s.Clock(matchID)
-	now := time.Now()
-	s.mu.RLock()
-	observer := s.projectionAudit
-	enabled := s.projectedReads
-	s.mu.RUnlock()
-	return resolvePublicProjection(
-		FactLedgerProjectInput{MatchID: matchID, Events: events, Config: config, Clock: clock, Now: now},
-		enabled,
-		observer,
-	).Snapshot
+	return snapshot
 }
 
 func (s *PostgresStore) PublicSnapshotOperator(ctx context.Context, matchID string) (Snapshot, error) {
-	events, err := s.events(ctx, matchID, true)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	config := s.Config(matchID)
-	clock := s.Clock(matchID)
-	now := time.Now()
-	s.mu.RLock()
-	observer := s.projectionAudit
-	enabled := s.projectedReads
-	s.mu.RUnlock()
-	return resolvePublicProjection(
-		FactLedgerProjectInput{MatchID: matchID, Events: events, Config: config, Clock: clock, Now: now},
-		enabled,
-		observer,
-	).Snapshot, nil
+	return s.compositionSnapshot(ctx, matchID)
 }
 
 func (s *PostgresStore) ConfirmFact(matchID, factID, operatorID string) (MatchEvent, Snapshot, error) {
@@ -996,8 +1055,12 @@ func (s *PostgresStore) confirmFact(ctx context.Context, matchID, factID, operat
 	}
 	config := s.Config(matchID)
 	now := time.Now().UTC()
+	factVersion, err := matchFactVersionInTransaction(ctx, tx, matchID)
+	if err != nil {
+		return MatchEvent{}, Snapshot{}, err
+	}
 	result, err := (FactLedgerEngine{}).Confirm(FactLedgerProjectInput{
-		MatchID: matchID, Events: events, Config: config, Clock: s.Clock(matchID), Now: now,
+		MatchFactVersion: factVersion, MatchID: matchID, Events: events, Config: config, Clock: s.Clock(matchID), Now: now,
 	}, factID, operatorID)
 	if err != nil {
 		return MatchEvent{}, Snapshot{}, err
@@ -1013,6 +1076,9 @@ func (s *PostgresStore) confirmFact(ctx context.Context, matchID, factID, operat
 	}
 	if tag.RowsAffected() == 0 {
 		return MatchEvent{}, Snapshot{}, fmt.Errorf("%w: fact is not provisional", ErrInvalid)
+	}
+	if err := persistMatchFactVersion(ctx, tx, matchID, result.MatchFactVersion); err != nil {
+		return MatchEvent{}, Snapshot{}, err
 	}
 	if err := insertFactRevision(ctx, tx, result.Changed); err != nil {
 		return MatchEvent{}, Snapshot{}, err
@@ -1069,6 +1135,7 @@ func (s *PostgresStore) FactRevisions(matchID, factID string) []FactRevision {
 	for rows.Next() {
 		var revision FactRevision
 		var evidenceJSON []byte
+
 		var occurredAt, publicAt *time.Time
 		var recordedAt time.Time
 		if err := rows.Scan(&revision.FactID, &revision.Revision, &revision.MatchID, &revision.EventID, &revision.Status, &revision.SourceType,
@@ -1155,12 +1222,17 @@ func (s *PostgresStore) resolveFactConflictSelection(ctx context.Context, matchI
 	config := s.Config(matchID)
 	clock := s.Clock(matchID)
 	now := time.Now().UTC()
+	factVersion, err := matchFactVersionInTransaction(ctx, tx, matchID)
+	if err != nil {
+		return FactConflict{}, nil, Snapshot{}, err
+	}
 	command, err := (FactLedgerEngine{}).ResolveConflict(FactLedgerProjectInput{
-		MatchID: matchID,
-		Events:  events,
-		Config:  config,
-		Clock:   clock,
-		Now:     now,
+		MatchFactVersion: factVersion,
+		MatchID:          matchID,
+		Events:           events,
+		Config:           config,
+		Clock:            clock,
+		Now:              now,
 	}, conflict, selectedFactIDs, operatorID, reason)
 	if err != nil {
 		return FactConflict{}, nil, Snapshot{}, err
@@ -1178,6 +1250,9 @@ func (s *PostgresStore) resolveFactConflictSelection(ctx context.Context, matchI
 		if err := insertFactRevision(ctx, tx, event); err != nil {
 			return FactConflict{}, nil, Snapshot{}, err
 		}
+	}
+	if err := persistMatchFactVersion(ctx, tx, matchID, command.MatchFactVersion); err != nil {
+		return FactConflict{}, nil, Snapshot{}, err
 	}
 	events = command.Events
 	conflict = command.Conflict
@@ -1377,8 +1452,12 @@ func (s *PostgresStore) transitionFact(ctx context.Context, matchID, factID, ope
 	}
 	config := s.Config(matchID)
 	now := time.Now().UTC()
+	factVersion, err := matchFactVersionInTransaction(ctx, tx, matchID)
+	if err != nil {
+		return MatchEvent{}, Snapshot{}, err
+	}
 	result, err := (FactLedgerEngine{}).Transition(FactLedgerProjectInput{
-		MatchID: matchID, Events: events, Config: config, Clock: s.Clock(matchID), Now: now,
+		MatchFactVersion: factVersion, MatchID: matchID, Events: events, Config: config, Clock: s.Clock(matchID), Now: now,
 	}, factID, operatorID, status)
 	if err != nil {
 		return MatchEvent{}, Snapshot{}, err
@@ -1394,6 +1473,9 @@ func (s *PostgresStore) transitionFact(ctx context.Context, matchID, factID, ope
 			public_at = $6, fact_revision = fact_revision + 1, updated_at = $7
 		WHERE match_id = $1 AND fact_id = $2 AND status = 'active'
 	`, matchID, factID, status, confirmed, operatorID, publicAt, now); err != nil {
+		return MatchEvent{}, Snapshot{}, err
+	}
+	if err := persistMatchFactVersion(ctx, tx, matchID, result.MatchFactVersion); err != nil {
 		return MatchEvent{}, Snapshot{}, err
 	}
 	if err := insertFactRevision(ctx, tx, result.Changed); err != nil {
@@ -1537,7 +1619,7 @@ func (s *PostgresStore) eventsWithQueryer(ctx context.Context, queryer postgresR
 		SELECT COALESCE(fact_id, id), id, match_id, source, provider_name, provider_event_id, operator_id, period, clock, event_type,
 			team_id, team_name, player_name, score_home, score_away, intensity, confirmed, sentiment,
 			description, proactive_text, tags, recommended_action, visibility, revision_of,
-			status, fact_revision, fact_status, confidence, evidence, confirmed_by, public_at, created_at, updated_at, recorded_sequence
+			status, fact_revision, fact_status, confidence, evidence, confirmed_by, public_at, created_at, updated_at, recorded_sequence, formal_outcome
 		FROM match_events
 		WHERE match_id = $1
 		ORDER BY recorded_sequence `+order,
@@ -1642,6 +1724,9 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, dir string) error {
 		return err
 	}
 	sort.Strings(files)
+	if len(files) == 0 {
+		return fmt.Errorf("no SQL migrations found in %s", dir)
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1653,32 +1738,89 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, dir string) error {
 	if _, err := tx.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			name TEXT PRIMARY KEY,
-			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			checksum TEXT
 		)
 	`); err != nil {
 		return fmt.Errorf("create migration history: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT`); err != nil {
+		return fmt.Errorf("upgrade migration history: %w", err)
+	}
+	availableMigrations := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		availableMigrations[filepath.Base(file)] = struct{}{}
+	}
+	appliedRows, err := tx.Query(ctx, `SELECT name FROM schema_migrations`)
+	if err != nil {
+		return err
+	}
+	for appliedRows.Next() {
+		var name string
+		if err := appliedRows.Scan(&name); err != nil {
+			appliedRows.Close()
+			return err
+		}
+		if _, exists := availableMigrations[name]; !exists {
+			appliedRows.Close()
+			return fmt.Errorf("applied migration %s is absent from the release", name)
+		}
+	}
+	appliedRows.Close()
+	if err := appliedRows.Err(); err != nil {
+		return err
+	}
 	for _, file := range files {
 		name := filepath.Base(file)
-		var applied bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = $1)`, name).Scan(&applied); err != nil {
-			return fmt.Errorf("check migration %s: %w", name, err)
-		}
-		if applied {
-			continue
-		}
 		sql, err := os.ReadFile(file)
 		if err != nil {
 			return err
 		}
+		checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(string(sql), "\r\n", "\n"))))
+		var applied bool
+		var recordedChecksum *string
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = $1), (SELECT checksum FROM schema_migrations WHERE name = $1)`, name).Scan(&applied, &recordedChecksum); err != nil {
+			return fmt.Errorf("check migration %s: %w", name, err)
+		}
+		if applied && recordedChecksum != nil && *recordedChecksum != checksum {
+			return fmt.Errorf("migration %s checksum mismatch: recorded %s, current %s", name, *recordedChecksum, checksum)
+		}
+		if applied {
+			if recordedChecksum == nil {
+				baseline, baselineErr := legacyMigrationChecksum(dir, name)
+				if baselineErr != nil || baseline != checksum {
+					return fmt.Errorf("migration %s legacy checksum cannot be verified", name)
+				}
+				if _, err := tx.Exec(ctx, `UPDATE schema_migrations SET checksum = $2 WHERE name = $1`, name, checksum); err != nil {
+					return fmt.Errorf("backfill migration %s checksum: %w", name, err)
+				}
+			}
+			continue
+		}
 		if _, err := tx.Exec(ctx, string(sql)); err != nil {
 			return fmt.Errorf("migration %s: %w", name, err)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name) VALUES ($1)`, name); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)`, name, checksum); err != nil {
 			return fmt.Errorf("record migration %s: %w", name, err)
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func legacyMigrationChecksum(directory, name string) (string, error) {
+	contents, err := os.ReadFile(filepath.Join(directory, "legacy-checksums.json"))
+	if err != nil {
+		return "", err
+	}
+	var checksums map[string]string
+	if err := json.Unmarshal(contents, &checksums); err != nil {
+		return "", err
+	}
+	checksum, ok := checksums[name]
+	if !ok {
+		return "", fmt.Errorf("no approved legacy checksum for %s", name)
+	}
+	return checksum, nil
 }
 
 func insertPlayers(ctx context.Context, tx pgx.Tx, matchID, teamID, teamName string, players []Player) error {
@@ -1721,7 +1863,7 @@ func insertEvent(ctx context.Context, tx pgx.Tx, ev *MatchEvent) error {
 	if err != nil {
 		return err
 	}
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(recorded_sequence), 0) + 1 FROM match_events WHERE match_id = $1`, ev.MatchID).Scan(&ev.RecordedSequence); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT GREATEST(COALESCE((SELECT MAX(recorded_sequence) FROM match_events WHERE match_id=$1),0),COALESCE((SELECT MAX(fact_version) FROM composition_commands WHERE match_id=$1),0),COALESCE((SELECT version FROM match_fact_versions WHERE match_id=$1),0),$2::bigint-1)+1`, ev.MatchID, ev.RecordedSequence).Scan(&ev.RecordedSequence); err != nil {
 		return err
 	}
 	err = tx.QueryRow(ctx, `
@@ -1779,12 +1921,13 @@ func scanEvent(rows pgx.Rows) (MatchEvent, error) {
 	var createdAt, updatedAt time.Time
 	var revisionOf *string
 	var evidenceJSON []byte
+	var formalJSON []byte
 	var publicAt *time.Time
 	err := rows.Scan(
 		&ev.FactID, &ev.ID, &ev.MatchID, &ev.Source, &ev.ProviderName, &ev.ProviderEventID, &ev.OperatorID, &ev.Period, &ev.Clock, &ev.EventType,
 		&ev.TeamID, &ev.TeamName, &ev.PlayerName, &ev.Score.Home, &ev.Score.Away, &ev.Intensity, &ev.Confirmed, &ev.Sentiment,
 		&ev.Description, &ev.ProactiveText, &ev.Tags, &ev.RecommendedAction, &ev.Visibility, &revisionOf,
-		&ev.Status, &ev.FactRevision, &ev.FactStatus, &ev.Confidence, &evidenceJSON, &ev.ConfirmedBy, &publicAt, &createdAt, &updatedAt, &ev.RecordedSequence,
+		&ev.Status, &ev.FactRevision, &ev.FactStatus, &ev.Confidence, &evidenceJSON, &ev.ConfirmedBy, &publicAt, &createdAt, &updatedAt, &ev.RecordedSequence, &formalJSON,
 	)
 	if revisionOf != nil {
 		ev.RevisionOf = *revisionOf
@@ -1796,6 +1939,11 @@ func scanEvent(rows pgx.Rows) (MatchEvent, error) {
 	}
 	if publicAt != nil {
 		ev.PublicAt = publicAt.UTC().Format(time.RFC3339Nano)
+	}
+	if len(formalJSON) > 0 {
+		if err := json.Unmarshal(formalJSON, &ev.FormalOutcome); err != nil {
+			return ev, err
+		}
 	}
 	normalizeFactMetadata(&ev)
 	if ev.FactID == "" {

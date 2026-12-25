@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +33,9 @@ func TestConfiguredSpeechSynthesizerRestrictsRuntimeMockToDevelopment(t *testing
 	if err != nil || len(result.AudioData) == 0 {
 		t.Fatalf("development runtime TTS mock failed: result=%+v err=%v", result, err)
 	}
+	if result.MimeType != "audio/wav" || len(result.AudioData) < 12 || !bytes.Equal(result.AudioData[:4], []byte("RIFF")) || !bytes.Equal(result.AudioData[8:12], []byte("WAVE")) {
+		t.Fatalf("development runtime TTS fixture must be playable WAV: result=%+v", result)
+	}
 	// MiMo key 在手时返回真 adapter，同为 seam 实现——供应商选择只发生
 	// 在这一处工厂里。
 	if real := configuredSpeechSynthesizer(&config.Config{MiMoAPIKey: "key"}); real == nil {
@@ -41,6 +47,24 @@ func TestConfiguredSpeechSynthesizerRestrictsRuntimeMockToDevelopment(t *testing
 	}
 	if testEnvironment := configuredSpeechSynthesizer(&config.Config{Environment: "test"}); testEnvironment != nil {
 		t.Fatal("non-development environments must not enable runtime TTS mock")
+	}
+}
+
+func TestConfiguredSpeechRecognizerUsesConfiguredProvider(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("api-key") != "configured-key" {
+			t.Errorf("provider authorization = %q", r.Header.Get("api-key"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"真实供应商终稿"}}]}`))
+	}))
+	defer server.Close()
+	client := configuredSpeechRecognizer(&config.Config{
+		Environment: "development", MiMoAPIKey: "configured-key", MiMoBaseURL: server.URL,
+	})
+	result, err := client.Transcribe(context.Background(), []byte{0, 0}, nil)
+	if err != nil || result.Text != "真实供应商终稿" || result.Provider != "mimo" {
+		t.Fatalf("configured provider must take precedence: result=%+v err=%v", result, err)
 	}
 }
 

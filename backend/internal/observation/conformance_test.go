@@ -214,11 +214,15 @@ type conformanceTranscript struct {
 
 func TestCoordinatorRecordRulesConformance(t *testing.T) {
 	cases := conformanceCases()
+	caseUsers := make([]string, len(cases))
+	for index := range cases {
+		caseUsers[index] = fmt.Sprintf("observation-conformance-%d-%d", index, time.Now().UnixNano())
+	}
 
 	memoryTranscripts := make([]conformanceTranscript, len(cases))
 	for index, testCase := range cases {
 		t.Run("memory/"+testCase.name, func(t *testing.T) {
-			userID := fmt.Sprintf("observation-conformance-memory-%d-%d", index, time.Now().UnixNano())
+			userID := caseUsers[index]
 			memoryTranscripts[index] = runConformanceCase(t, memoryConformanceStore{NewMemoryCoordinator()}, testCase, userID, userID+"-match")
 		})
 	}
@@ -230,7 +234,7 @@ func TestCoordinatorRecordRulesConformance(t *testing.T) {
 	postgresTranscripts := make([]conformanceTranscript, len(cases))
 	for index, testCase := range cases {
 		t.Run("postgres/"+testCase.name, func(t *testing.T) {
-			userID := fmt.Sprintf("observation-conformance-pg-%d-%d", index, time.Now().UnixNano())
+			userID := caseUsers[index]
 			store := openConformancePostgresStore(t, databaseURL)
 			postgresTranscripts[index] = runConformanceCase(t, store, testCase, userID, userID+"-match")
 		})

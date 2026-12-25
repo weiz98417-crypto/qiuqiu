@@ -31,6 +31,7 @@ package memory
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -76,18 +77,23 @@ type MemobaseConfig struct {
 	// Token is the server ACCESS_TOKEN; empty disables the adapter entirely
 	// (Configured() == false) so dev setups without Memobase stay silent.
 	Token string
-	// Timeout bounds each HTTP call including flush's LLM extraction wait.
-	Timeout time.Duration
+	// Timeout bounds ordinary API calls. FlushTimeout separately bounds the
+	// synchronous LLM extraction wait, which can exceed a minute.
+	Timeout         time.Duration
+	FlushTimeout    time.Duration
+	DeletionTimeout time.Duration
 }
 
 type Memobase struct {
-	baseURL     string
-	token       string
-	httpClient  *http.Client
-	degraded    atomic.Bool
-	userCacheMu sync.Mutex
-	userCache   map[string]userCacheEntry
-	cacheClock  uint64
+	baseURL            string
+	token              string
+	httpClient         *http.Client
+	flushHTTPClient    *http.Client
+	deletionHTTPClient *http.Client
+	degraded           atomic.Bool
+	userCacheMu        sync.Mutex
+	userCache          map[string]userCacheEntry
+	cacheClock         uint64
 }
 
 func NewMemobase(cfg MemobaseConfig) *Memobase {
@@ -95,17 +101,35 @@ func NewMemobase(cfg MemobaseConfig) *Memobase {
 	if timeout <= 0 {
 		timeout = defaultExtractionTimeout
 	}
+	deletionTimeout := cfg.DeletionTimeout
+	flushTimeout := cfg.FlushTimeout
+	if flushTimeout <= 0 {
+		flushTimeout = 120 * time.Second
+	}
+	if deletionTimeout <= 0 {
+		deletionTimeout = 90 * time.Second
+	}
 	return &Memobase{
-		baseURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		token:      strings.TrimSpace(cfg.Token),
-		httpClient: &http.Client{Timeout: timeout},
-		userCache:  make(map[string]userCacheEntry),
+		baseURL:            strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		token:              strings.TrimSpace(cfg.Token),
+		httpClient:         &http.Client{Timeout: timeout},
+		flushHTTPClient:    &http.Client{Timeout: flushTimeout},
+		deletionHTTPClient: &http.Client{Timeout: deletionTimeout},
+		userCache:          make(map[string]userCacheEntry),
 	}
 }
 
 // Configured reports whether a Memobase endpoint and token are set.
 func (m *Memobase) Configured() bool {
 	return m != nil && m.baseURL != "" && m.token != ""
+}
+
+func (m *Memobase) CheckHealth(ctx context.Context) error {
+	if !m.Configured() {
+		return ErrUnavailable
+	}
+	_, err := m.call(ctx, http.MethodGet, "/healthcheck", nil, nil)
+	return err
 }
 
 // Degraded reports whether the last exchange with Memobase failed with a
@@ -137,7 +161,7 @@ func (m *Memobase) Flush(ctx context.Context, userID string) error {
 		return err
 	}
 	query := url.Values{"wait_process": {"true"}}
-	_, err = m.call(ctx, http.MethodPost, "/users/buffer/"+remote+"/chat", query, nil)
+	_, err = m.callWithClient(ctx, m.flushHTTPClient, http.MethodPost, "/users/buffer/"+remote+"/chat", query, nil)
 	return err
 }
 
@@ -194,12 +218,9 @@ func (m *Memobase) Portrait(ctx context.Context, userID string) (Portrait, error
 	if !m.Configured() {
 		return Portrait{}, ErrUnavailable
 	}
-	if m.Degraded() {
-		return Portrait{}, ErrUnavailable
-	}
 	profiles, err := m.profileEntries(ctx, userID)
 	if err != nil {
-		return Portrait{}, err
+		return Portrait{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	entries := make([]PortraitEntry, 0, len(profiles))
 	var updatedAt time.Time
@@ -312,7 +333,14 @@ func (m *Memobase) insertPayload(ctx context.Context, userID string, payload []b
 // collides with other tenants, and path-escapes the id once so colon- or
 // slash-bearing local user ids stay a single URL path segment everywhere.
 func memobaseUserID(userID string) string {
-	return url.PathEscape("qiuqiu-" + userID)
+	namespace := []byte{0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8}
+	digest := sha1.New()
+	_, _ = digest.Write(namespace)
+	_, _ = digest.Write([]byte("qiuqiu:user:" + userID))
+	identifier := digest.Sum(nil)[:16]
+	identifier[6] = (identifier[6] & 0x0f) | 0x50
+	identifier[8] = (identifier[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", identifier[:4], identifier[4:6], identifier[6:8], identifier[8:10], identifier[10:])
 }
 
 func (m *Memobase) ensureUser(ctx context.Context, userID string) (string, error) {
@@ -498,6 +526,10 @@ type memobaseResponse struct {
 }
 
 func (m *Memobase) call(ctx context.Context, method, path string, query url.Values, body []byte) (memobaseResponse, error) {
+	return m.callWithClient(ctx, m.httpClient, method, path, query, body)
+}
+
+func (m *Memobase) callWithClient(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte) (memobaseResponse, error) {
 	endpoint := m.baseURL + "/" + memobaseAPIVersion + path
 	if len(query) > 0 {
 		endpoint += "?" + query.Encode()
@@ -510,7 +542,7 @@ func (m *Memobase) call(ctx context.Context, method, path string, query url.Valu
 		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Authorization", "Bearer "+m.token)
-	response, err := m.httpClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		m.degraded.Store(true)
 		return memobaseResponse{}, fmt.Errorf("memobase %s %s: %w", method, path, err)

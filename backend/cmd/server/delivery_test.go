@@ -75,7 +75,7 @@ func TestTerminalPlaybackStates(t *testing.T) {
 
 func TestPlaybackResultClientReportRoutesDelivery(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 9, 25, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	deliveryLedger := conversation.NewMemoryDeliveryLedger()
 	interactionLedger := interaction.NewMemoryLedger()
 	agent := companion.NewAgent(companion.NewStoreMemoryTools(matchstate.NewStore())).WithInteractionLedger(interactionLedger)
@@ -118,7 +118,7 @@ func TestPlaybackResultClientReportRoutesDelivery(t *testing.T) {
 
 func TestPlaybackResultLateReportDoesNotOverwriteTerminal(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 9, 25, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	deliveryLedger := conversation.NewMemoryDeliveryLedger()
 	interactionLedger := interaction.NewMemoryLedger()
 	agent := companion.NewAgent(companion.NewStoreMemoryTools(matchstate.NewStore())).WithInteractionLedger(interactionLedger)
@@ -168,7 +168,7 @@ func TestPlaybackResultLateReportDoesNotOverwriteTerminal(t *testing.T) {
 // 第二条实报静默丢掉。
 func TestPlaybackResultSameKeyDifferentReasonsBothLand(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 9, 25, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	deliveryLedger := conversation.NewMemoryDeliveryLedger()
 	interactionLedger := interaction.NewMemoryLedger()
 	agent := companion.NewAgent(companion.NewStoreMemoryTools(matchstate.NewStore())).WithInteractionLedger(interactionLedger)
@@ -226,7 +226,7 @@ func TestPlaybackEventIDEscapesComponents(t *testing.T) {
 // 任何账本事件。
 func TestPlaybackResultOwnerMismatchRefused(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 9, 25, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	deliveryLedger := conversation.NewMemoryDeliveryLedger()
 	interactionLedger := interaction.NewMemoryLedger()
 	agent := companion.NewAgent(companion.NewStoreMemoryTools(matchstate.NewStore())).WithInteractionLedger(interactionLedger)
@@ -255,7 +255,7 @@ func TestPlaybackResultOwnerMismatchRefused(t *testing.T) {
 
 func TestPlaybackResultUnknownDeliveryKeyRecordsLate(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 9, 25, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	deliveryLedger := conversation.NewMemoryDeliveryLedger()
 	interactionLedger := interaction.NewMemoryLedger()
 	agent := companion.NewAgent(companion.NewStoreMemoryTools(matchstate.NewStore())).WithInteractionLedger(interactionLedger)
@@ -283,7 +283,7 @@ func TestPlaybackResultUnknownDeliveryKeyRecordsLate(t *testing.T) {
 
 func TestInferredOutcomeSkippedAfterClientReport(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 9, 25, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	interactionLedger := interaction.NewMemoryLedger()
 	agent := companion.NewAgent(companion.NewStoreMemoryTools(matchstate.NewStore())).WithInteractionLedger(interactionLedger)
 	connection := &watchConnection{

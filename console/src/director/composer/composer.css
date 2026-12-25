@@ -1,0 +1,342 @@
+.event-composer,
+.match-control,
+.composition-history {
+  --composer-border: #d9e3f3;
+  --composer-muted: #7d8eac;
+  color: #25334b;
+  font-size: 14px;
+}
+.composer-grid {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.8fr) minmax(420px, 2.7fr) minmax(
+      230px,
+      1fr
+    );
+  gap: 16px;
+  align-items: start;
+  margin-top: 16px;
+}
+.composer-panel,
+.match-control,
+.composition-history {
+  background: #ffffff;
+  border: 1px solid var(--composer-border);
+  border-radius: 12px;
+  padding: 16px;
+  min-width: 0;
+}
+.composer-main {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.composer-panel h2,
+.match-control h2,
+.composition-history h2 {
+  font-size: 17px;
+  margin: 0 0 12px;
+}
+.composer-panel h3 {
+  font-size: 15px;
+}
+.composer-panel small,
+.composer-muted {
+  color: var(--composer-muted);
+}
+.event-composer button,
+.match-control button,
+.composition-history button {
+  background: #ffffff;
+  border: 1px solid #b9cbff;
+  border-radius: 7px;
+  color: #25334b;
+  padding: 8px 11px;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.event-composer button:hover,
+.match-control button:hover,
+.composition-history button:hover {
+  background: #eef3ff;
+}
+.event-composer button:disabled,
+.match-control button:disabled,
+.composition-history button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.event-composer button[aria-pressed="true"],
+.event-composer .composer-primary {
+  background: #315ed1;
+  border-color: #315ed1;
+}
+.event-composer input:not([type="checkbox"]):not([type="range"]),
+.event-composer select,
+.event-composer textarea,
+.match-control input,
+.match-control select,
+.composition-history input {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  background: #ffffff;
+  color: #25334b;
+  border: 1px solid #d9e3f3;
+  border-radius: 6px;
+  padding: 9px;
+  font: inherit;
+  color-scheme: light;
+}
+.event-composer textarea {
+  resize: vertical;
+}
+.event-composer :focus-visible,
+.match-control :focus-visible,
+.composition-history :focus-visible {
+  outline: 2px solid #315ed1;
+  outline-offset: 2px;
+}
+.composer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+  min-width: 0;
+}
+.composer-field > span {
+  color: #7d8eac;
+  font-size: 12px;
+}
+.composer-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+.composer-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.composer-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.composer-buttons select {
+  width: auto;
+  max-width: 280px;
+}
+.composer-card {
+  border: 1px solid #d9e3f3;
+  background: #ffffff;
+  border-radius: 9px;
+  padding: 14px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.actor-slot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 10px 0;
+  padding: 8px;
+  background: #f1f5fb;
+  border-radius: 6px;
+}
+.actor-slot span {
+  flex: 1 1 140px;
+}
+.actor-slot select {
+  width: auto;
+  max-width: 160px;
+}
+.composer-player-list {
+  display: grid;
+  gap: 6px;
+  max-height: 460px;
+  overflow: auto;
+  margin: 10px 0;
+}
+.composer-player-list button {
+  text-align: left;
+}
+.composer-publish {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 8px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+.composition-review {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.composition-review summary {
+  cursor: pointer;
+  color: #315ed1;
+}
+.composition-review ul,
+.composition-review ol {
+  padding-left: 20px;
+}
+.composition-review li {
+  margin: 8px 0;
+}
+.composition-review table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.composition-review th,
+.composition-review td {
+  border: 1px solid #d9e3f3;
+  padding: 6px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.composer-roster {
+  position: sticky;
+  top: 16px;
+}
+.composer-template-list {
+  max-height: 240px;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+}
+.composer-preview,
+.composer-feedback,
+.composer-voice-diff {
+  background: #eef3ff;
+  padding: 12px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.composer-voice-diff {
+  margin-top: 10px;
+}
+.composer-voice-diff pre {
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+}
+.composer-voice textarea {
+  width: 100%;
+  margin-bottom: 8px;
+}
+.composer-voice p {
+  color: #7d8eac;
+}
+.match-control {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin-bottom: 16px;
+  box-shadow: 0 5px 18px #0005;
+}
+.match-control-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.match-score {
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.match-clock {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  color: #25334b;
+}
+.match-control .composer-fields {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.match-control [role="alert"],
+.director-error {
+  color: #bd3f40;
+}
+.composition-history {
+  margin-top: 20px;
+}
+.composition-history details {
+  margin: 12px 0;
+  border-top: 1px solid #d9e3f3;
+  padding-top: 12px;
+}
+.composition-history pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 360px;
+  overflow: auto;
+}
+.director-page {
+  padding: 16px;
+  max-width: 1800px;
+  margin: auto;
+}
+.director-page a {
+  color: #315ed1;
+}
+.director-page-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+@media (max-width: 1150px) {
+  .composer-grid {
+    grid-template-columns: minmax(170px, 0.8fr) minmax(0, 2.4fr);
+  }
+  .composer-publish {
+    grid-column: 1/-1;
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  .match-control .composer-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .director-page {
+    padding: 8px;
+  }
+  .composer-grid {
+    display: flex;
+    flex-direction: column;
+  }
+  .composer-grid > * {
+    width: 100%;
+    box-sizing: border-box;
+    position: static;
+  }
+  .composer-player-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-height: 180px;
+  }
+  .composer-fields {
+    grid-template-columns: 1fr;
+  }
+  .match-control {
+    position: static;
+  }
+  .match-control .composer-fields {
+    grid-template-columns: 1fr 1fr;
+  }
+  .composer-panel {
+    padding: 12px;
+  }
+}

@@ -30,7 +30,7 @@ export default function ConsolePageShell({
   children: ReactNode;
 }) {
   return (
-    <div>
+    <div style={{ minWidth: 0 }}>
       {error ? (
         <Alert
           type="error"
@@ -50,7 +50,7 @@ export default function ConsolePageShell({
           marginBottom: 16,
         }}
       >
-        <Space size={8} align="baseline">
+        <Space size={8} align="baseline" wrap>
           <Title level={4} style={{ margin: 0 }}>
             {title}
           </Title>

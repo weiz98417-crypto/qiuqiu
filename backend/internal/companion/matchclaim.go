@@ -134,6 +134,16 @@ func snapshotIntegrityIssue(snapshot matchstate.Snapshot) string {
 	if snapshot.Score.Home < 0 || snapshot.Score.Away < 0 {
 		return "match score is invalid"
 	}
+	// Typed facts are validated by the versioned ledger projector, including
+	// calibration allocations and cancellations. Legacy delta heuristics cannot
+	// replay those semantics from the small recent-event window.
+	if snapshot.ProjectionVersion != "" {
+		for _, event := range snapshot.RecentEvents {
+			if event.FormalOutcome != nil {
+				return ""
+			}
+		}
+	}
 	if len(snapshot.RecentEvents) == 0 {
 		return ""
 	}
@@ -244,6 +254,20 @@ func claimCertainty(text string) string {
 }
 
 func answerRecentEvent(text string, events []matchstate.MatchEvent) (string, []string) {
+	// A composed process contains both sides and its formal result. Answer a
+	// multi-part question from that whole record before a scorer-only shortcut
+	// can discard the assist and defensive actions.
+	if isRecentGoalScorerQuestion(text) && containsAny(text, "助攻", "防守", "封堵", "扑救") {
+		for _, ev := range events {
+			if ev.EventType != "goal" {
+				continue
+			}
+			if ev.Publication != nil {
+				return answerComposedGoal(text, ev), []string{ev.ID}
+			}
+			break
+		}
+	}
 	if isRecentGoalScorerQuestion(text) {
 		for _, ev := range events {
 			if ev.EventType != "goal" {
@@ -286,6 +310,74 @@ func answerRecentEvent(text string, events []matchstate.MatchEvent) (string, []s
 	}
 	ev := events[0]
 	return fmt.Sprintf("刚才是%s %s：%s", ev.Clock, eventLabel(ev.EventType), ev.Description), []string{ev.ID}
+}
+
+func answerComposedGoal(question string, ev matchstate.MatchEvent) string {
+	c := ev.Publication.Composition
+	for _, outcome := range c.Outcomes {
+		if outcome.Kind != "goal" || outcome.Goal == nil {
+			continue
+		}
+		if outcome.Ruling != "valid" {
+			return fmt.Sprintf("%s这次进球的当前判定是：%s", ev.Clock, ev.Description)
+		}
+		goal := outcome.Goal
+		scorer := "进球球员待核实"
+		if goal.Scorer.State == "known" {
+			scorer = goal.Scorer.Name + "打进的"
+		}
+		assist := "正式助攻还待核实"
+		if goal.Assist.State == "none" {
+			assist = "确认没有正式助攻"
+		}
+		if goal.Assist.State == "known" && goal.Assist.Player != nil {
+			assist = "正式助攻是" + goal.Assist.Player.Name
+		}
+		reply := fmt.Sprintf("%s这球是%s，%s。", ev.Clock, scorer, assist)
+		if containsAny(question, "防守", "封堵", "扑救") {
+			var defense []string
+			for _, action := range c.Actions {
+				if action.TeamID == outcome.TeamID {
+					continue
+				}
+				label := map[string]string{"mark": "盯防", "block": "封堵", "save": "扑救", "press": "施压", "double_team": "夹抢", "recover": "回追", "tackle": "抢断", "intercept": "拦截", "clear": "解围", "come_out": "出击", "claim": "摘球", "slide_tackle": "铲抢", "duel": "对抗", "aerial_duel": "争顶"}[action.Kind]
+				if label == "" {
+					continue
+				}
+				names := []string{}
+				for _, actor := range action.Actors {
+					if actor.State == "known" && actor.Name != "" {
+						names = append(names, actor.Name)
+					}
+				}
+				if len(names) == 0 {
+					names = []string{"待核实球员"}
+				}
+				result := action.Result.Main
+				if result == "" || result == "pending" {
+					result = "结果待核实"
+				}
+				if result == "not_applicable" {
+					result = ""
+				}
+				part := strings.Join(names, "、") + label
+				if action.Target != nil && action.Target.State == "known" {
+					part += action.Target.Name
+				}
+				if result != "" {
+					part += "（" + result + "）"
+				}
+				defense = append(defense, part)
+			}
+			if len(defense) > 0 {
+				reply += "防守这边，" + strings.Join(defense, "；") + "。"
+			} else {
+				reply += "防守过程还没有明确记录。"
+			}
+		}
+		return reply
+	}
+	return fmt.Sprintf("刚才%s这次进球：%s", ev.Clock, ev.Description)
 }
 
 func answerFollowUp(text string, turns []ConversationTurn, events []matchstate.MatchEvent) (string, []string) {

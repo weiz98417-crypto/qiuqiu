@@ -68,6 +68,20 @@ _Avoid_: 五级暂停, 全局开关
 The operator-facing view into runtime behavior — voice latency breakdown, turn decisions, delivery outcomes, backchannel emissions. Metric surfaces show aggregates only, never user content; the single-turn replay shows transcript text under the same privilege as the user detail page; the live ops stream carries event kinds, counts, and latencies, never message bodies.
 _Avoid_: 用户内容监控, 全文日志面板
 
+**Domain Recovery（领域恢复）**:
+An operator-authorized, attributable attempt to complete work that a domain still considers valid and retryable. It does not reverse a deleted ballmate relationship, a revoked Match Fact, or an expired reminder.
+_Avoid_: Generic replay, undo everything, observation pause
+
+## Privacy
+
+**User Data Deletion（用户数据删除）**:
+The permanent removal of one user's identity credentials, private interactions, relationship memories, and their derived copies; shared Match Facts remain available to other users. A later visit or explicit registration starts a new relationship rather than recovering the deleted one.
+_Avoid_: Logout, portrait-slot forgetting, recoverable account closure
+
+**Deletion Tombstone（删除墓碑）**:
+The minimal, lasting record that a former user identity was deleted, so its relationship cannot return through delayed work or restoration. It contains the former opaque identity, deletion times, lifecycle state, and controlled reason codes, but no user content or credential/device fingerprints.
+_Avoid_: Deleted-user profile, recycle bin, permanent device ban
+
 ## Memory
 
 **Shared Moment（共同瞬间）**:
@@ -155,3 +169,7 @@ _Avoid_: Send status, transport result
 **Interaction Ledger（互动账本）**:
 The chronological account of Watch Turns, Match Facts, relationship decisions, and Delivery Outcomes that lets Qiuqiu preserve continuity and explain how a later response was shaped.
 _Avoid_: Chat history, log dump
+
+## Architecture Delivery
+
+阶段 0 的用户生命周期、可恢复反思与 Docker/PostgreSQL 发布基础已实施并按 2026-10-13 验收决定完成。正式 Dockerfile 构建、隔离 PG16 空库、真实用户/运营登录、Chrome 管理台、知识 HTTP/WS、重启持久性、旧 schema 升级及本地隔离恢复已通过。原版 Memobase `0.0.42` 的 Redis/在途生成删除缺口已复现，当前改为固定上游的持久删除屏障补丁：跨实例排空、失锁 claim、严格在线证明、独立登记来源及远端隔离恢复重放已实现，最终真实双实例/故障/PG与Redis备份恢复为 50/50 通过，见 `docs/research/memobase-erasure-validation-20261013.md`。副本/外部日志留存与 30 天自动淘汰按用户验收豁免记作完成。阶段 1 的知识代际/预热/预算降级、运营查询取消与 latest-wins 已实现并通过自动化闸门。阶段 2 的后端回合执行、Web 会话执行、共享 Live2D、观测连接和领域恢复已实施；Web mounted 5/5 验证采集、ASR 终稿、TurnPlan、真实播放与抢断、重连和退出释放，ASR/TTS 使用真实 HTTP adapter 连接本地合成供应商；Web 边界 4/4 验证权限拒绝、自动播放恢复、到期续期和注销释放，注销会丢弃旧语音工作并阻止迟到续期回写；Flutter 273/273，Android 调试 APK 构建通过。Android 真机、真实供应商与比赛、阶段 3 灰度仍待验收。路线与实际证据分别见 `docs/architecture-hardening-plan-20261010.md` 和 `docs/architecture-hardening-validation-20261012.md`。新生产登记必须显式初始化；旧登记来源不明、独立记录缺失或核验失败时保持隔离。

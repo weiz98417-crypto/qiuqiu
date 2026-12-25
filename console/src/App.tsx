@@ -12,7 +12,6 @@ import { OperatorProvider } from './api/operator';
 import ConsoleLayout from './components/ConsoleLayout';
 import LoginPage from './components/LoginPage';
 import Overview from './pages/Overview';
-import MatchPage from './pages/Match';
 import UserPage from './pages/User';
 import Threads from './pages/Threads';
 import Operators from './pages/Operators';
@@ -21,6 +20,7 @@ import DirectorLive from './pages/DirectorLive';
 import LiveMonitor from './pages/LiveMonitor';
 import Knowledge from './pages/Knowledge';
 import Observation from './pages/Observation';
+import Recovery from './pages/Recovery';
 
 export default function App() {
   // 登录态三种来源：内存访问令牌（刷新后丢失）、刷新令牌（localStorage，
@@ -56,7 +56,7 @@ export default function App() {
               element={<ConsoleLayout onLogout={() => setAuthenticated(false)} />}
             >
               <Route path="/console" element={<Overview />} />
-              <Route path="/console/match/:matchId" element={<MatchPage />} />
+              <Route path="/console/match/:matchId" element={<Navigate to="director" replace />} />
               <Route path="/console/match/:matchId/user/:userId" element={<UserPage />} />
               <Route path="/console/match/:matchId/director" element={<DirectorLive />} />
               <Route path="/console/threads" element={<Threads />} />
@@ -65,6 +65,7 @@ export default function App() {
               <Route path="/console/knowledge" element={<Knowledge />} />
               <Route path="/console/live" element={<LiveMonitor />} />
               <Route path="/console/observation" element={<Observation />} />
+              <Route path="/console/recovery" element={<Recovery />} />
               <Route path="*" element={<Navigate to="/console" replace />} />
             </Route>
           </Routes>

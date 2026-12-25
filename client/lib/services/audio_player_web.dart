@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:web/web.dart' as web;
 
+import 'session_cancellation.dart';
+
 enum AudioPlaybackStatus { started, ended, interrupted, blocked, failed }
 
 @immutable
@@ -14,12 +16,14 @@ class AudioState {
   /// 定位投递记录；旧下发路径缺此键时不实报（与原生变体同语义）。
   final String? deliveryKey;
   final String? error;
+  final SessionCancellation? cancellation;
 
   const AudioState({
     required this.status,
     this.traceId,
     this.deliveryKey,
     this.error,
+    this.cancellation,
   });
 }
 
@@ -28,8 +32,10 @@ class AudioPlayerService {
   Timer? _eventPoll;
   bool _muted = false;
   bool _disposed = false;
+  int _playbackGeneration = 0;
   String? _currentTraceId;
   String? _currentDeliveryKey;
+  SessionCancellation? _currentCancellation;
 
   Stream<AudioState> get stateStream => _stateController.stream;
   bool get isMuted => _muted;
@@ -39,12 +45,22 @@ class AudioPlayerService {
     required String mime,
     String? traceId,
     String? deliveryKey,
+    SessionCancellation? cancellation,
   }) async {
-    if (_muted || _disposed || audio.isEmpty) return;
-    await pause(notify: false);
+    if (_muted ||
+        _disposed ||
+        audio.isEmpty ||
+        cancellation?.isCancelled == true) return;
+    final generation = ++_playbackGeneration;
+    await pause(notify: false, invalidatePlayback: false);
+    if (_muted ||
+        _disposed ||
+        generation != _playbackGeneration ||
+        cancellation?.isCancelled == true) return;
     _ensureBridge();
     _currentTraceId = traceId;
     _currentDeliveryKey = deliveryKey;
+    _currentCancellation = cancellation;
     _eventPoll ??= Timer.periodic(
       const Duration(milliseconds: 50),
       (_) => _readPlaybackEvent(),
@@ -61,7 +77,7 @@ class AudioPlayerService {
           window.__qAudioState = state;
           if (state === 'failed') window.__qAudioLastError = message || '';
           var previous = bridge.textContent;
-          var event = JSON.stringify({state: state, message: message || '', traceId: traceId, deliveryKey: deliveryKey});
+          var event = JSON.stringify({state: state, message: message || '', traceId: traceId, deliveryKey: deliveryKey, generation: $generation});
           bridge.textContent = (previous && previous !== 'null' ? previous : '') + event + '\\n';
         }
         if (!window.__qAudioUnlockInstalled) {
@@ -85,17 +101,21 @@ class AudioPlayerService {
         var player = new Audio(${jsonEncode(source)});
         var terminal = false;
         var blockedReported = false;
+        function isCurrent() {
+          return !terminal && !player.__qCancelled && window.__qAudio === player;
+        }
         function finish(state, message) {
-          if (terminal) return;
+          if (!isCurrent()) return;
           terminal = true;
           if (window.__qAudioPending === player) window.__qAudioPending = null;
           emit(state, message);
         }
         function tryPlay() {
-          if (terminal || player.__qCancelled) return;
+          if (!isCurrent()) return;
           var playback = player.play();
           if (!playback) return;
           playback.catch(function(error) {
+            if (!isCurrent()) return;
             if (error && error.name === 'NotAllowedError') {
               window.__qAudioPending = player;
               if (!blockedReported) {
@@ -110,6 +130,7 @@ class AudioPlayerService {
         window.__qAudio = player;
         player.__qTryPlay = tryPlay;
         player.onplay = function() {
+          if (!isCurrent()) return;
           if (window.__qAudioPending === player) window.__qAudioPending = null;
           emit('started');
         };
@@ -120,7 +141,9 @@ class AudioPlayerService {
     ''');
   }
 
-  Future<void> pause({bool notify = true}) async {
+  Future<void> pause(
+      {bool notify = true, bool invalidatePlayback = true}) async {
+    if (invalidatePlayback) ++_playbackGeneration;
     _runJavaScript('''
       if (window.__qAudio) {
         window.__qAudio.__qCancelled = true;
@@ -135,13 +158,16 @@ class AudioPlayerService {
     ''');
     final traceId = _currentTraceId;
     final deliveryKey = _currentDeliveryKey;
+    final cancellation = _currentCancellation;
     _currentTraceId = null;
     _currentDeliveryKey = null;
+    _currentCancellation = null;
     if (notify && (traceId != null || deliveryKey != null)) {
       _emit(
         AudioPlaybackStatus.interrupted,
         traceId: traceId,
         deliveryKey: deliveryKey,
+        cancellation: cancellation,
       );
     }
   }
@@ -165,6 +191,7 @@ class AudioPlayerService {
   void _handlePlaybackEvent(String raw) {
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
+      if (data['generation'] != _playbackGeneration) return;
       final state = data['state']?.toString();
       final eventTraceId = data['traceId']?.toString();
       final eventDeliveryKey = data['deliveryKey']?.toString();
@@ -235,6 +262,7 @@ class AudioPlayerService {
     String? traceId,
     String? deliveryKey,
     String? error,
+    SessionCancellation? cancellation,
   }) {
     if (!_disposed && !_stateController.isClosed) {
       _stateController.add(
@@ -243,6 +271,7 @@ class AudioPlayerService {
           traceId: traceId,
           deliveryKey: deliveryKey,
           error: error,
+          cancellation: cancellation ?? _currentCancellation,
         ),
       );
     }
@@ -250,8 +279,8 @@ class AudioPlayerService {
 
   Future<void> dispose() async {
     if (_disposed) return;
-    await pause(notify: false);
     _disposed = true;
+    await pause(notify: false);
     _eventPoll?.cancel();
     await _stateController.close();
   }

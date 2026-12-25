@@ -17,26 +17,26 @@ import (
 )
 
 type Config struct {
-	Port                       string
-	Environment                string
-	AppToken                   string
-	SecondaryAppToken          string
-	AuthMode                   string
-	SessionSigningKey          string
-	AllowedOrigins             []string
-	DatabaseURL                string
-	RedisAddr                  string
-	MiMoAPIKey                 string
-	MiMoBaseURL                string
-	MiMoModel                  string
-	MiMoVoice                  string
+	Port              string
+	Environment       string
+	AppToken          string
+	SecondaryAppToken string
+	AuthMode          string
+	SessionSigningKey string
+	AllowedOrigins    []string
+	DatabaseURL       string
+	RedisAddr         string
+	MiMoAPIKey        string
+	MiMoBaseURL       string
+	MiMoModel         string
+	MiMoVoice         string
 	// 本地 TTS 腿（tts-supply-switch）：端点留空即本地腿整体不存在
 	// （健康探测/三态本地选项随之消失，云 API 现役）。端点形态=OpenAI
 	// 兼容 /v1/audio/speech（自托管 Fun-CosyVoice3，见 docs/deploy/local-tts.md）。
-	TTSLocalURL           string
-	TTSLocalModel         string
-	TTSLocalVoice         string
-	TTSLocalProbeSeconds  int
+	TTSLocalURL                string
+	TTSLocalModel              string
+	TTSLocalVoice              string
+	TTSLocalProbeSeconds       int
 	CompanionRealizerTimeoutMS int
 	RouterAPIKey               string
 	RouterBaseURL              string
@@ -59,6 +59,7 @@ type Config struct {
 	// 知识域（openspec/changes/knowledge-rag，ADR-0017）：策展条目目录，
 	// 留空即停用 knowledge_question 的实质回答。
 	KnowledgeDir                   string
+	DeletionRegistryDir            string
 	PrivacyRetentionDays           int
 	PendingObservationCoordination bool
 	FactLedgerPublicReads          bool
@@ -92,6 +93,7 @@ type Config struct {
 	MemobaseURL                 string
 	MemobaseToken               string
 	MemobaseExtractionTimeoutMS int
+	MemobaseFlushTimeoutMS      int
 	// ADR-0010: HS256 secret for the console human auth channel. Required
 	// once any operator password account exists (enforced at login).
 	JWTSecret string
@@ -136,6 +138,7 @@ func Load() *Config {
 		EmbeddingModel:             getEnv("EMBEDDING_MODEL", "bge-m3"),
 		RecallDecayDays:            getEnvInt("RECALL_DECAY_DAYS", 14),
 		KnowledgeDir:               strings.TrimSpace(getEnv("KNOWLEDGE_DIR", "")),
+		DeletionRegistryDir:        strings.TrimSpace(getEnv("QIUQIU_DELETION_REGISTRY_DIR", "")),
 		MiMoVoice:                  getEnv("MIMO_VOICE", "冰糖"),
 		CompanionRealizerTimeoutMS: getEnvInt("COMPANION_REALIZER_TIMEOUT_MS", 5000),
 		RouterAPIKey:               routerConfig.APIKey,
@@ -160,13 +163,14 @@ func Load() *Config {
 		// useraffect 偏置开关（policy-bits C2 4.5，默认关）：观测先行——
 		// 信号分布非零确认后再开。关 = 偏置载荷不上话轮，policy 行为与
 		// 现状逐字节一致。
-		UserAffectPolicyBias:           getEnvBool("QIUQIU_USER_AFFECT_POLICY_BIAS", false),
-		PortraitDecayDays:              getEnvInt("PORTRAIT_DECAY_DAYS", 90),
-		PortraitShadowSlots:            splitCSV(getEnv("PORTRAIT_SHADOW_SLOTS", "basic_info/favorite_team,basic_info/favorite_player")),
-		MemobaseURL:                    getEnv("MEMOBASE_URL", "http://localhost:8019"),
-		MemobaseToken:                  strings.TrimSpace(os.Getenv("MEMOBASE_TOKEN")),
-		MemobaseExtractionTimeoutMS:    getEnvInt("MEMOBASE_EXTRACTION_TIMEOUT_MS", 10000),
-		JWTSecret:                      strings.TrimSpace(os.Getenv("QIUQIU_JWT_SECRET")),
+		UserAffectPolicyBias:        getEnvBool("QIUQIU_USER_AFFECT_POLICY_BIAS", false),
+		PortraitDecayDays:           getEnvInt("PORTRAIT_DECAY_DAYS", 90),
+		PortraitShadowSlots:         splitCSV(getEnv("PORTRAIT_SHADOW_SLOTS", "basic_info/favorite_team,basic_info/favorite_player")),
+		MemobaseURL:                 getOptionalEnv("MEMOBASE_URL", "http://localhost:8019"),
+		MemobaseToken:               strings.TrimSpace(os.Getenv("MEMOBASE_TOKEN")),
+		MemobaseExtractionTimeoutMS: getEnvInt("MEMOBASE_EXTRACTION_TIMEOUT_MS", 10000),
+		MemobaseFlushTimeoutMS:      getEnvInt("MEMOBASE_FLUSH_TIMEOUT_MS", 120000),
+		JWTSecret:                   strings.TrimSpace(os.Getenv("QIUQIU_JWT_SECRET")),
 	}
 }
 
@@ -180,6 +184,10 @@ func (c *Config) CompanionRealizerTimeout() time.Duration {
 
 func (c *Config) MemobaseExtractionTimeout() time.Duration {
 	return time.Duration(c.MemobaseExtractionTimeoutMS) * time.Millisecond
+}
+
+func (c *Config) MemobaseFlushTimeout() time.Duration {
+	return time.Duration(c.MemobaseFlushTimeoutMS) * time.Millisecond
 }
 
 // AmbientAEDTimeout 返回气氛旁路的 sidecar 调用预算（design.md：超时短，
@@ -251,6 +259,28 @@ func (c *Config) Validate() error {
 		}
 		if len(strings.TrimSpace(c.SessionSigningKey)) < 32 {
 			return fmt.Errorf("SESSION_SIGNING_KEY must be at least 32 characters")
+		}
+		databaseURL, err := url.Parse(strings.TrimSpace(c.DatabaseURL))
+		if err != nil || databaseURL.Scheme != "postgres" && databaseURL.Scheme != "postgresql" || databaseURL.Host == "" {
+			return fmt.Errorf("DATABASE_URL must be a postgres URL when APP_ENV=production")
+		}
+		if len(strings.TrimSpace(c.JWTSecret)) < 32 {
+			return fmt.Errorf("QIUQIU_JWT_SECRET must be at least 32 characters when APP_ENV=production")
+		}
+		if strings.TrimSpace(c.KnowledgeDir) == "" {
+			return fmt.Errorf("KNOWLEDGE_DIR is required when APP_ENV=production")
+		}
+		if strings.TrimSpace(c.DeletionRegistryDir) == "" {
+			return fmt.Errorf("QIUQIU_DELETION_REGISTRY_DIR is required when APP_ENV=production")
+		}
+		if len(c.AllowedOrigins) == 0 {
+			return fmt.Errorf("ALLOWED_ORIGINS is required when APP_ENV=production")
+		}
+		for _, origin := range c.AllowedOrigins {
+			parsedOrigin, parseErr := url.Parse(strings.TrimSpace(origin))
+			if parseErr != nil || parsedOrigin.Scheme != "http" && parsedOrigin.Scheme != "https" || parsedOrigin.Host == "" || parsedOrigin.Path != "" && parsedOrigin.Path != "/" || parsedOrigin.RawQuery != "" || parsedOrigin.Fragment != "" || parsedOrigin.User != nil {
+				return fmt.Errorf("ALLOWED_ORIGINS contains an invalid origin")
+			}
 		}
 	}
 	return nil
@@ -349,6 +379,13 @@ func splitCSV(value string) []string {
 func getEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func getOptionalEnv(key, fallback string) string {
+	if value, exists := os.LookupEnv(key); exists {
+		return strings.TrimSpace(value)
 	}
 	return fallback
 }

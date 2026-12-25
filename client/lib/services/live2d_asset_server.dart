@@ -21,6 +21,7 @@ class Live2dAssetServer {
   static const String _routePrefix = '/live2d-assets/';
 
   static const Map<String, String> _mimeMap = {
+    'html': 'text/html',
     'json': 'application/json',
     'moc3': 'application/octet-stream',
     'png': 'image/png',
@@ -32,7 +33,9 @@ class Live2dAssetServer {
     'wasm': 'application/wasm',
   };
 
-  Future<String>? _starting;  /// Origin of the server once started, e.g. `http://127.0.0.1:41734`.
+  Future<String>? _starting;
+
+  /// Origin of the server once started, e.g. `http://127.0.0.1:41734`.
   /// Asset URLs are `<origin>/live2d-assets/<path under assets/live2d/>`.
   /// Concurrent callers share one bind; errors propagate to all of them.
   Future<String> start() {

@@ -194,9 +194,14 @@ func (w *PostgresTraceWriter) WriteTrace(ctx context.Context, trace Trace) error
 		if len(trace.RetrievedEvent) > 0 {
 			eventID = trace.RetrievedEvent[0]
 		}
+		// Retrieved sources also include composition publications and process
+		// records. Those are not ledger facts. Keep their original identity in
+		// agent_traces; only attach the optional FK when it is an actual fact
+		// from this match, without manufacturing a second scoring event.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO conversation_turns (trace_id, match_id, user_id, role, text, event_id, created_at, expires_at)
-			VALUES ($1, $2, $3, 'qiuqiu', $4, NULLIF($5, ''), $6, $7)
+			VALUES ($1, $2, $3, 'qiuqiu', $4,
+				(SELECT id FROM match_events WHERE id = $5 AND match_id = $2), $6, $7)
 			ON CONFLICT (trace_id, role) WHERE trace_id <> '' DO UPDATE SET
 				text = EXCLUDED.text,
 				event_id = EXCLUDED.event_id,
@@ -427,11 +432,17 @@ func (w *PostgresTraceWriter) RecentTurns(ctx context.Context, matchID, userID s
 		limit = 10
 	}
 	rows, err := w.pool.Query(ctx, `
-		SELECT trace_id, match_id, user_id, role, text, COALESCE(event_id, ''), created_at
-		FROM conversation_turns
-		WHERE match_id = $1 AND user_id = $2 AND deleted_at IS NULL
-			AND (expires_at IS NULL OR expires_at > now())
-		ORDER BY created_at DESC, id DESC
+		SELECT c.trace_id, c.match_id, c.user_id, c.role, c.text,
+			CASE WHEN c.role = 'qiuqiu'
+				THEN COALESCE(NULLIF(a.retrieved_event_ids[1], ''), c.event_id, '')
+				ELSE COALESCE(c.event_id, '') END, c.created_at
+		FROM conversation_turns c
+		LEFT JOIN agent_traces a ON a.id = c.trace_id
+			AND a.match_id = c.match_id AND a.user_id = c.user_id
+			AND a.deleted_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())
+		WHERE c.match_id = $1 AND c.user_id = $2 AND c.deleted_at IS NULL
+			AND (c.expires_at IS NULL OR c.expires_at > now())
+		ORDER BY c.created_at DESC, c.id DESC
 		LIMIT $3
 	`, matchID, userID, limit)
 	if err != nil {

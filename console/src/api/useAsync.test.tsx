@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { runAction, useAsync } from './useAsync';
 
 // useAsync / runAction 单测：薄封装层的三态行为与写操作三连。
@@ -28,6 +29,102 @@ describe('useAsync', () => {
     });
     expect(result.current.error).toBe('');
     expect(result.current.data).toEqual({ value: 42 });
+  });
+
+  it('新请求取代旧请求：取消旧信号，慢响应不能覆盖新数据或 loading', async () => {
+    let firstSignal: AbortSignal | undefined;
+    let resolveFirst: ((value: string) => void) | undefined;
+    let resolveSecond: ((value: string) => void) | undefined;
+    const fetcher = vi.fn((signal: AbortSignal) => {
+      if (!firstSignal) {
+        firstSignal = signal;
+        return new Promise<string>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return new Promise<string>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const { result, rerender } = renderHook(
+      ({ query }: { query: string }) => useAsync((signal) => fetcher(signal), [query]),
+      { initialProps: { query: 'slow-a' } },
+    );
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    rerender({ query: 'fast-b' });
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => {
+      resolveSecond?.('B');
+    });
+    expect(result.current.data).toBe('B');
+    expect(result.current.loading).toBe(false);
+    await act(async () => {
+      resolveFirst?.('A');
+    });
+    expect(result.current.data).toBe('B');
+    expect(result.current.error).toBe('');
+    expect(result.current.loading).toBe(false);
+  });
+
+  it('旧请求的错误不能覆盖新请求的成功状态', async () => {
+    let rejectFirst: ((reason?: unknown) => void) | undefined;
+    let resolveSecond: ((value: string) => void) | undefined;
+    const fetcher = vi.fn((_signal: AbortSignal) => {
+      if (fetcher.mock.calls.length === 1) {
+        return new Promise<string>((_, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise<string>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const { result, rerender } = renderHook(
+      ({ query }: { query: string }) => useAsync((signal) => fetcher(signal), [query]),
+      { initialProps: { query: 'slow-a' } },
+    );
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    rerender({ query: 'fast-b' });
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      resolveSecond?.('B');
+      rejectFirst?.(new Error('旧请求失败'));
+    });
+    expect(result.current.data).toBe('B');
+    expect(result.current.error).toBe('');
+    expect(result.current.loading).toBe(false);
+  });
+
+  it('卸载时取消读取，取消异常不变成页面错误', async () => {
+    let signal: AbortSignal | undefined;
+    const { result, unmount } = renderHook(() =>
+      useAsync((requestSignal) => {
+        signal = requestSignal;
+        return new Promise<string>((_, reject) => {
+          requestSignal.addEventListener('abort', () => reject(new Error('AbortError')));
+        });
+      }, []),
+    );
+    await waitFor(() => expect(signal).toBeDefined());
+    unmount();
+    expect(signal?.aborted).toBe(true);
+    expect(result.current.error).toBe('');
+  });
+
+  it('StrictMode 重挂载时旧请求被取消，只保留当前请求结果', async () => {
+    const signals: AbortSignal[] = [];
+    const fetcher = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      return Promise.resolve(`result-${signals.length}`);
+    });
+    const { result } = renderHook(() => useAsync(fetcher, []), {
+      wrapper: StrictMode,
+    });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(result.current.data).toBe('result-2');
   });
 });
 

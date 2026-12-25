@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"qiuqiu/internal/operatorwrite"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -146,6 +148,13 @@ func (s *PostgresStore) Count(ctx context.Context) int64 {
 func (s *PostgresStore) AppendAudit(ctx context.Context, operatorName, action, object string) error {
 	if s == nil || s.pool == nil {
 		return ErrAuditNotStored
+	}
+	if transaction, exists := operatorwrite.Transaction(ctx); exists {
+		_, err := transaction.Exec(ctx, `
+			INSERT INTO operator_audit (operator_name, action, object)
+			VALUES ($1, $2, $3)
+		`, operatorName, action, object)
+		return err
 	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO operator_audit (operator_name, action, object)

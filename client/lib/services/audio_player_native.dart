@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 
+import 'session_cancellation.dart';
+
 enum AudioPlaybackStatus { started, ended, interrupted, blocked, failed }
 
 @immutable
@@ -14,12 +16,14 @@ class AudioState {
   /// 定位投递记录；旧下发路径缺此键时不实报。
   final String? deliveryKey;
   final String? error;
+  final SessionCancellation? cancellation;
 
   const AudioState({
     required this.status,
     this.traceId,
     this.deliveryKey,
     this.error,
+    this.cancellation,
   });
 }
 
@@ -29,6 +33,7 @@ class AudioPlayerService {
   late final _sources = AudioSourceLifecycle<AudioSource>(
     release: _releaseSource,
   );
+
   /// 在途释放 futures：deinit 前逐一等待，避免对已反初始化引擎释放。
   final _pendingReleases = <Future<void>>[];
   SoLoud? _soloud;
@@ -36,14 +41,28 @@ class AudioPlayerService {
   bool _initialized = false;
   bool _muted = false;
   bool _disposed = false;
+  int _playbackGeneration = 0;
+  final Set<Future<void>> _pendingPlays = {};
+  Future<void>? _initialization;
   String? _currentTraceId;
   String? _currentDeliveryKey;
+  SessionCancellation? _currentCancellation;
 
   Stream<AudioState> get stateStream => _stateController.stream;
   bool get isMuted => _muted;
 
   Future<void> _initialize() async {
     if (_initialized) return;
+    if (_initialization != null) return _initialization;
+    _initialization = _initializeEngine();
+    try {
+      await _initialization;
+    } finally {
+      _initialization = null;
+    }
+  }
+
+  Future<void> _initializeEngine() async {
     _soloud = SoLoud.instance;
     await _soloud!.init();
     _initialized = true;
@@ -68,23 +87,53 @@ class AudioPlayerService {
     required String mime,
     String? traceId,
     String? deliveryKey,
+    SessionCancellation? cancellation,
+  }) {
+    final play = _playEncoded(
+      audio,
+      mime: mime,
+      traceId: traceId,
+      deliveryKey: deliveryKey,
+      cancellation: cancellation,
+    );
+    _pendingPlays.add(play);
+    return play.whenComplete(() => _pendingPlays.remove(play));
+  }
+
+  Future<void> _playEncoded(
+    Uint8List audio, {
+    required String mime,
+    String? traceId,
+    String? deliveryKey,
+    SessionCancellation? cancellation,
   }) async {
-    if (_muted || _disposed || audio.isEmpty) return;
+    if (_muted ||
+        _disposed ||
+        audio.isEmpty ||
+        cancellation?.isCancelled == true) return;
+    final generation = ++_playbackGeneration;
     // 新播放前先停声并释放上一来源，长会话不再累积 AudioSource。
-    await pause(notify: false);
+    await pause(notify: false, invalidatePlayback: false);
+    if (!_canPlay(generation, cancellation)) return;
     try {
       await _initialize();
+      if (!_canPlay(generation, cancellation)) return;
       final extension = _extensionForMime(mime);
       final source = await _soloud!.loadMem(
         'qiuqiu-reply.$extension',
         audio,
         mode: LoadMode.memory,
       );
+      if (!_canPlay(generation, cancellation)) {
+        await _disposeQuietly(source);
+        return;
+      }
       _sources.attach(source);
       final handle = _soloud!.play(source);
       _activeHandles.add(handle);
       _currentTraceId = traceId;
       _currentDeliveryKey = deliveryKey;
+      _currentCancellation = cancellation;
       _emit(
         AudioPlaybackStatus.started,
         traceId: traceId,
@@ -92,14 +141,22 @@ class AudioPlayerService {
       );
       _watchCompletion();
     } catch (error) {
+      if (!_canPlay(generation, cancellation)) return;
       _emit(
         AudioPlaybackStatus.failed,
         traceId: traceId,
         deliveryKey: deliveryKey,
         error: error.toString(),
+        cancellation: cancellation,
       );
     }
   }
+
+  bool _canPlay(int generation, SessionCancellation? cancellation) =>
+      !_disposed &&
+      !_muted &&
+      generation == _playbackGeneration &&
+      cancellation?.isCancelled != true;
 
   String _extensionForMime(String mime) {
     final normalized = mime.toLowerCase();
@@ -119,18 +176,23 @@ class AudioPlayerService {
         _completionTimer?.cancel();
         final traceId = _currentTraceId;
         final deliveryKey = _currentDeliveryKey;
+        final cancellation = _currentCancellation;
         _currentTraceId = null;
         _currentDeliveryKey = null;
+        _currentCancellation = null;
         _emit(
           AudioPlaybackStatus.ended,
           traceId: traceId,
           deliveryKey: deliveryKey,
+          cancellation: cancellation,
         );
       }
     });
   }
 
-  Future<void> pause({bool notify = true}) async {
+  Future<void> pause(
+      {bool notify = true, bool invalidatePlayback = true}) async {
+    if (invalidatePlayback) ++_playbackGeneration;
     _completionTimer?.cancel();
     for (final handle in _activeHandles) {
       try {
@@ -143,13 +205,16 @@ class AudioPlayerService {
     _sources.dispose();
     final traceId = _currentTraceId;
     final deliveryKey = _currentDeliveryKey;
+    final cancellation = _currentCancellation;
     _currentTraceId = null;
     _currentDeliveryKey = null;
+    _currentCancellation = null;
     if (notify && (traceId != null || deliveryKey != null)) {
       _emit(
         AudioPlaybackStatus.interrupted,
         traceId: traceId,
         deliveryKey: deliveryKey,
+        cancellation: cancellation,
       );
     }
   }
@@ -164,6 +229,7 @@ class AudioPlayerService {
     String? traceId,
     String? deliveryKey,
     String? error,
+    SessionCancellation? cancellation,
   }) {
     if (!_disposed && !_stateController.isClosed) {
       _stateController.add(
@@ -172,6 +238,7 @@ class AudioPlayerService {
           traceId: traceId,
           deliveryKey: deliveryKey,
           error: error,
+          cancellation: cancellation ?? _currentCancellation,
         ),
       );
     }
@@ -179,8 +246,9 @@ class AudioPlayerService {
 
   Future<void> dispose() async {
     if (_disposed) return;
-    await pause(notify: false);
     _disposed = true;
+    await pause(notify: false);
+    await Future.wait(_pendingPlays.toList());
     await Future.wait(_pendingReleases);
     if (_initialized) {
       _soloud?.deinit();

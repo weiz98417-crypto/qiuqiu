@@ -67,6 +67,7 @@ func assertGolden(t *testing.T, name string, body []byte) {
 	if err != nil {
 		t.Fatalf("golden %s missing — run UPDATE_GOLDEN=1 go test ./cmd/server -run TestConsoleGolden to seed it: %v", name, err)
 	}
+	want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 	if !bytes.Equal(bytes.TrimRight(want, "\n"), normalized) {
 		t.Fatalf("golden %s drifted — wire shape changed; update the console TS types (console/src/api/client.ts) and re-lock with UPDATE_GOLDEN=1 if intended:\n--- want ---\n%s\n--- got ---\n%s", name, want, normalized)
 	}

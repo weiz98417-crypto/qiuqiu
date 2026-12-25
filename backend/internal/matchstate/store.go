@@ -156,42 +156,44 @@ type Participant struct {
 }
 
 type MatchEvent struct {
-	ID                  string         `json:"id"`
-	MatchID             string         `json:"matchId"`
-	Source              string         `json:"source"`
-	ProviderName        string         `json:"providerName,omitempty"`
-	ProviderEventID     string         `json:"providerEventId,omitempty"`
-	OperatorID          string         `json:"operatorId,omitempty"`
-	Period              string         `json:"period"`
-	Clock               string         `json:"clock"`
-	EventType           string         `json:"eventType"`
-	TeamID              string         `json:"teamId,omitempty"`
-	TeamName            string         `json:"teamName,omitempty"`
-	PlayerName          string         `json:"playerName,omitempty"`
-	Participants        []Participant  `json:"participants,omitempty"`
-	Score               Score          `json:"score"`
-	ReportedScore       *Score         `json:"reportedScore,omitempty"`
-	EffectiveScoreAfter *Score         `json:"effectiveScoreAfter,omitempty"`
-	Intensity           int            `json:"intensity"`
-	Confirmed           bool           `json:"confirmed"`
-	Sentiment           string         `json:"sentiment,omitempty"`
-	Description         string         `json:"description"`
-	ProactiveText       string         `json:"proactiveText,omitempty"`
-	Tags                []string       `json:"tags,omitempty"`
-	RecommendedAction   string         `json:"recommendedAction,omitempty"`
-	Visibility          string         `json:"visibility"`
-	CreatedAt           string         `json:"createdAt"`
-	UpdatedAt           string         `json:"updatedAt"`
-	RevisionOf          string         `json:"revisionOf,omitempty"`
-	Status              string         `json:"status"`
-	FactID              string         `json:"factId"`
-	FactRevision        int            `json:"factRevision"`
-	FactStatus          FactStatus     `json:"factStatus"`
-	Confidence          float64        `json:"confidence"`
-	Evidence            map[string]any `json:"evidence,omitempty"`
-	ConfirmedBy         string         `json:"confirmedBy,omitempty"`
-	PublicAt            string         `json:"publicAt,omitempty"`
-	RecordedSequence    int64          `json:"recordedSequence,omitempty"`
+	FormalOutcome       *FormalOutcome          `json:"formalOutcome,omitempty"`
+	Publication         *CompositionPublication `json:"publication,omitempty"`
+	ID                  string                  `json:"id"`
+	MatchID             string                  `json:"matchId"`
+	Source              string                  `json:"source"`
+	ProviderName        string                  `json:"providerName,omitempty"`
+	ProviderEventID     string                  `json:"providerEventId,omitempty"`
+	OperatorID          string                  `json:"operatorId,omitempty"`
+	Period              string                  `json:"period"`
+	Clock               string                  `json:"clock"`
+	EventType           string                  `json:"eventType"`
+	TeamID              string                  `json:"teamId,omitempty"`
+	TeamName            string                  `json:"teamName,omitempty"`
+	PlayerName          string                  `json:"playerName,omitempty"`
+	Participants        []Participant           `json:"participants,omitempty"`
+	Score               Score                   `json:"score"`
+	ReportedScore       *Score                  `json:"reportedScore,omitempty"`
+	EffectiveScoreAfter *Score                  `json:"effectiveScoreAfter,omitempty"`
+	Intensity           int                     `json:"intensity"`
+	Confirmed           bool                    `json:"confirmed"`
+	Sentiment           string                  `json:"sentiment,omitempty"`
+	Description         string                  `json:"description"`
+	ProactiveText       string                  `json:"proactiveText,omitempty"`
+	Tags                []string                `json:"tags,omitempty"`
+	RecommendedAction   string                  `json:"recommendedAction,omitempty"`
+	Visibility          string                  `json:"visibility"`
+	CreatedAt           string                  `json:"createdAt"`
+	UpdatedAt           string                  `json:"updatedAt"`
+	RevisionOf          string                  `json:"revisionOf,omitempty"`
+	Status              string                  `json:"status"`
+	FactID              string                  `json:"factId"`
+	FactRevision        int                     `json:"factRevision"`
+	FactStatus          FactStatus              `json:"factStatus"`
+	Confidence          float64                 `json:"confidence"`
+	Evidence            map[string]any          `json:"evidence,omitempty"`
+	ConfirmedBy         string                  `json:"confirmedBy,omitempty"`
+	PublicAt            string                  `json:"publicAt,omitempty"`
+	RecordedSequence    int64                   `json:"recordedSequence,omitempty"`
 }
 
 func DeliveryKey(event MatchEvent) string {
@@ -199,24 +201,27 @@ func DeliveryKey(event MatchEvent) string {
 }
 
 type Snapshot struct {
-	MatchID               string         `json:"matchId"`
-	HomeTeam              string         `json:"homeTeam"`
-	AwayTeam              string         `json:"awayTeam"`
-	Competition           string         `json:"competition,omitempty"`
-	Score                 Score          `json:"score"`
-	Period                string         `json:"period"`
-	Clock                 string         `json:"clock"`
-	MatchClock            MatchClock     `json:"matchClock"`
-	Momentum              string         `json:"momentum"`
-	EmotionalTemperature  int            `json:"emotionalTemperature"`
-	RecentEvents          []MatchEvent   `json:"recentEvents"`
-	KeyEvents             []MatchEvent   `json:"keyEvents"`
-	LastUpdatedAt         string         `json:"lastUpdatedAt"`
-	LastRecommendedAction string         `json:"lastRecommendedAction,omitempty"`
-	LastPublicDescription string         `json:"lastPublicDescription,omitempty"`
-	Integrity             MatchIntegrity `json:"integrity"`
-	ProjectionVersion     string         `json:"projectionVersion,omitempty"`
-	ProjectedSequence     int64          `json:"projectedSequence,omitempty"`
+	TacticalStates        []TacticalState `json:"tacticalStates,omitempty"`
+	Compositions          []Composition   `json:"compositions,omitempty"`
+	ShootoutScore         Score           `json:"shootoutScore"`
+	MatchID               string          `json:"matchId"`
+	HomeTeam              string          `json:"homeTeam"`
+	AwayTeam              string          `json:"awayTeam"`
+	Competition           string          `json:"competition,omitempty"`
+	Score                 Score           `json:"score"`
+	Period                string          `json:"period"`
+	Clock                 string          `json:"clock"`
+	MatchClock            MatchClock      `json:"matchClock"`
+	Momentum              string          `json:"momentum"`
+	EmotionalTemperature  int             `json:"emotionalTemperature"`
+	RecentEvents          []MatchEvent    `json:"recentEvents"`
+	KeyEvents             []MatchEvent    `json:"keyEvents"`
+	LastUpdatedAt         string          `json:"lastUpdatedAt"`
+	LastRecommendedAction string          `json:"lastRecommendedAction,omitempty"`
+	LastPublicDescription string          `json:"lastPublicDescription,omitempty"`
+	Integrity             MatchIntegrity  `json:"integrity"`
+	ProjectionVersion     string          `json:"projectionVersion,omitempty"`
+	ProjectedSequence     int64           `json:"projectedSequence,omitempty"`
 }
 
 type Repository interface {
@@ -303,6 +308,9 @@ func resolveStoreOptions(options []StoreOption) storeOptions {
 }
 
 type Store struct {
+	clockReceipts    map[string]map[string]clockReceipt
+	clockHistory     map[string][]ClockOperation
+	compositions     map[string]*compositionState
 	mu               sync.RWMutex
 	events           map[string][]MatchEvent
 	configs          map[string]MatchConfig
@@ -418,7 +426,7 @@ func NewStore(options ...StoreOption) *Store {
 func (s *Store) Clock(matchID string) MatchClock {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return normalizeMatchClock(matchID, s.clocks[matchID])
+	return cloneJSON(normalizeMatchClock(matchID, s.clocks[matchID]))
 }
 
 func (s *Store) SetClock(matchID string, command ClockCommand) (MatchClock, error) {
@@ -427,6 +435,16 @@ func (s *Store) SetClock(matchID string, command ClockCommand) (MatchClock, erro
 		return MatchClock{}, fmt.Errorf("%w: matchId is required", ErrInvalid)
 	}
 	s.mu.Lock()
+	if s.clockReceipts == nil {
+		s.clockReceipts = map[string]map[string]clockReceipt{}
+	}
+	if saved, ok := s.clockReceipts[matchID][command.CommandID]; ok && command.CommandID != "" {
+		s.mu.Unlock()
+		if saved.Hash != clockCommandHash(command) {
+			return MatchClock{}, ErrClockVersionConflict
+		}
+		return cloneJSON(saved.Clock), nil
+	}
 	current := normalizeMatchClock(matchID, s.clocks[matchID])
 	next, err := applyClockCommand(current, command, s.now())
 	if err != nil {
@@ -437,12 +455,35 @@ func (s *Store) SetClock(matchID string, command ClockCommand) (MatchClock, erro
 		s.mu.Unlock()
 		return next, nil
 	}
-	s.clocks[matchID] = next
+	phase := phaseClockFact(current, &next, command, s.now())
+	if phase != nil {
+		s.nextID++
+		phase.RecordedSequence = s.nextID
+		s.events[matchID] = append(s.events[matchID], *phase)
+		s.recordFactRevisionLocked(matchID, *phase)
+	}
+	s.clocks[matchID] = cloneJSON(next)
+	if command.CommandID != "" {
+		if s.clockReceipts[matchID] == nil {
+			s.clockReceipts[matchID] = map[string]clockReceipt{}
+		}
+		s.clockReceipts[matchID][command.CommandID] = clockReceipt{clockCommandHash(command), cloneJSON(next)}
+	}
+	if s.clockHistory == nil {
+		s.clockHistory = map[string][]ClockOperation{}
+	}
+	if next.LastOperation != nil {
+		s.clockHistory[matchID] = append(s.clockHistory[matchID], cloneJSON(*next.LastOperation))
+	}
 	subscribers := make([]chan MatchClock, 0, len(s.clockSubscribers[matchID]))
 	for subscriber := range s.clockSubscribers[matchID] {
 		subscribers = append(subscribers, subscriber)
 	}
+	eventSubscribers := s.subscriberListLocked(matchID)
 	s.mu.Unlock()
+	if phase != nil {
+		s.publish(eventSubscribers, *phase)
+	}
 	for _, subscriber := range subscribers {
 		select {
 		case subscriber <- next:
@@ -583,8 +624,11 @@ func (s *Store) Reset(matchID string) error {
 	}
 	s.mu.Lock()
 	delete(s.events, matchID)
+	delete(s.compositions, matchID)
 	delete(s.configs, matchID)
 	delete(s.clocks, matchID)
+	delete(s.clockHistory, matchID)
+	delete(s.clockReceipts, matchID)
 	delete(s.factConflicts, matchID)
 	for key := range s.factHistory {
 		if strings.HasPrefix(key, matchID+"\x00") {
@@ -707,14 +751,12 @@ func (s *Store) Create(matchID string, ev MatchEvent) (MatchEvent, Snapshot, err
 func (s *Store) Correct(matchID, eventID string, replacement MatchEvent) (MatchEvent, Snapshot, error) {
 	s.mu.Lock()
 	nextSequence := s.nextID + 1
-	result, err := (FactLedgerEngine{}).Correct(FactLedgerProjectInput{
-		MatchID: matchID, Events: s.events[matchID], Config: s.configs[matchID], Clock: s.clocks[matchID], Now: s.now(),
-	}, eventID, replacement, fmt.Sprintf("evt_%d", nextSequence), nextSequence)
+	result, err := (FactLedgerEngine{}).Correct(s.factCommandInputLocked(matchID), eventID, replacement, fmt.Sprintf("evt_%d", nextSequence), nextSequence)
 	if err != nil {
 		s.mu.Unlock()
 		return MatchEvent{}, Snapshot{}, err
 	}
-	s.nextID = nextSequence
+	s.rememberFactMutationVersionLocked(matchID, result.Events, result.MatchFactVersion)
 	s.events[matchID] = result.Events
 	s.recordFactRevisionLocked(matchID, result.Changed)
 	subs := s.subscriberListLocked(matchID)
@@ -778,24 +820,26 @@ func (s *Store) PublicSnapshot(matchID string) Snapshot {
 	now := s.now()
 	observer := s.projectionAudit
 	enabled := s.projectedReads
+	process := publicCompositions(s.compositions[matchID], events)
 	s.mu.RUnlock()
-	return resolvePublicProjection(
+	snapshot := resolvePublicProjection(
 		FactLedgerProjectInput{MatchID: matchID, Events: events, Config: config, Clock: clock, Now: now},
 		enabled,
 		observer,
 	).Snapshot
+	snapshot.Compositions = process
+	return snapshot
 }
 
 func (s *Store) ConfirmFact(matchID, factID, operatorID string) (MatchEvent, Snapshot, error) {
 	s.mu.Lock()
-	result, err := (FactLedgerEngine{}).Confirm(FactLedgerProjectInput{
-		MatchID: matchID, Events: s.events[matchID], Config: s.configs[matchID], Clock: s.clocks[matchID], Now: s.now(),
-	}, factID, operatorID)
+	result, err := (FactLedgerEngine{}).Confirm(s.factCommandInputLocked(matchID), factID, operatorID)
 	if err != nil {
 		s.mu.Unlock()
 		return MatchEvent{}, Snapshot{}, err
 	}
 	s.events[matchID] = result.Events
+	s.rememberFactMutationVersionLocked(matchID, result.Events, result.MatchFactVersion)
 	s.recordFactRevisionLocked(matchID, result.Changed)
 	subs := s.subscriberListLocked(matchID)
 	s.mu.Unlock()
@@ -883,13 +927,7 @@ func (s *Store) ResolveFactConflictSelection(matchID, conflictID string, selecte
 		s.mu.Unlock()
 		return FactConflict{}, nil, Snapshot{}, ErrNotFound
 	}
-	command, err := (FactLedgerEngine{}).ResolveConflict(FactLedgerProjectInput{
-		MatchID: matchID,
-		Events:  s.events[matchID],
-		Config:  s.configs[matchID],
-		Clock:   s.clocks[matchID],
-		Now:     s.now(),
-	}, conflicts[conflictIndex], selectedFactIDs, operatorID, reason)
+	command, err := (FactLedgerEngine{}).ResolveConflict(s.factCommandInputLocked(matchID), conflicts[conflictIndex], selectedFactIDs, operatorID, reason)
 	if err != nil {
 		s.mu.Unlock()
 		return FactConflict{}, nil, Snapshot{}, err
@@ -900,6 +938,7 @@ func (s *Store) ResolveFactConflictSelection(matchID, conflictID string, selecte
 	conflicts[conflictIndex] = command.Conflict
 	s.factConflicts[matchID] = conflicts
 	s.events[matchID] = command.Events
+	s.rememberFactMutationVersionLocked(matchID, command.Events, command.MatchFactVersion)
 	now := command.AppliedAt
 	config := normalizeConfig(matchID, s.configs[matchID])
 	if !hasOpenFactConflict(conflicts) {
@@ -1077,14 +1116,13 @@ func (s *Store) transitionFact(matchID, factID, operatorID string, status FactSt
 		return MatchEvent{}, Snapshot{}, ErrNotFound
 	}
 	s.mu.Lock()
-	result, err := (FactLedgerEngine{}).Transition(FactLedgerProjectInput{
-		MatchID: matchID, Events: s.events[matchID], Config: s.configs[matchID], Clock: s.clocks[matchID], Now: s.now(),
-	}, factID, operatorID, status)
+	result, err := (FactLedgerEngine{}).Transition(s.factCommandInputLocked(matchID), factID, operatorID, status)
 	if err != nil {
 		s.mu.Unlock()
 		return MatchEvent{}, Snapshot{}, err
 	}
 	s.events[matchID] = result.Events
+	s.rememberFactMutationVersionLocked(matchID, result.Events, result.MatchFactVersion)
 	if result.Integrity != nil {
 		config := normalizeConfig(matchID, s.configs[matchID])
 		config.Integrity = *result.Integrity
@@ -1755,6 +1793,19 @@ func currentLineupForTeam(players []Player, events []MatchEvent, teamID string) 
 }
 
 func substitutionParticipants(event MatchEvent) (subOn, subOff string) {
+	if event.FormalOutcome != nil && event.FormalOutcome.Substitution != nil {
+		p := event.FormalOutcome.Substitution
+		if event.FormalOutcome.Ruling != "valid" {
+			return "", ""
+		}
+		if p.On.State == "known" {
+			subOn = p.On.Name
+		}
+		if p.Off.State == "known" {
+			subOff = p.Off.Name
+		}
+		return
+	}
 	for _, participant := range event.Participants {
 		switch participant.Role {
 		case "sub_on":

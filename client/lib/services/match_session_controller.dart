@@ -241,10 +241,9 @@ class MatchSessionController extends ChangeNotifier {
     _duplexPlaybackCapture = true;
     _duplexDegradedAt = null;
     _selfInterruptStreak = 0;
-    _duplexRecoveryDelay =
-        _duplexRecoveryDelay * 2 >= duplexRecoveryMaxDelay
-            ? duplexRecoveryMaxDelay
-            : _duplexRecoveryDelay * 2;
+    _duplexRecoveryDelay = _duplexRecoveryDelay * 2 >= duplexRecoveryMaxDelay
+        ? duplexRecoveryMaxDelay
+        : _duplexRecoveryDelay * 2;
     _commands.add(const SendSocketCommand(
         {'type': 'duplex_event', 'event': 'duplex_recovered'}));
     _publish(_state.copyWith(notice: '已恢复抢话；若再连续误打断会自动降级。'));
@@ -304,6 +303,7 @@ class MatchSessionController extends ChangeNotifier {
       applyMatchEnd();
     }
   }
+
   List<MatchSessionCommand> takeCommands() {
     final commands = List<MatchSessionCommand>.unmodifiable(_commands);
     _commands.clear();
@@ -791,6 +791,15 @@ class MatchSessionController extends ChangeNotifier {
     _reconnectVoiceFallbacks.addLast(fallback);
   }
 
+  void discardPendingSessionWork() {
+    _commands.clear();
+    _reconnectVoiceFallbacks.clear();
+    _pendingAudio.clear();
+    _manualReconnectInProgress = false;
+    _awaitingSelfInterruptVerdict = false;
+    _interruptedSpokenText = '';
+  }
+
   void completeReconnectVoiceFallback(bool sent) {
     if (!sent || _reconnectVoiceFallbacks.isEmpty) return;
     _reconnectVoiceFallbacks.removeFirst();
@@ -859,9 +868,8 @@ class MatchSessionController extends ChangeNotifier {
         _state.userText.trim().isEmpty || _state.userText == '正在识别…'
             ? '刚刚说的话'
             : _state.userText;
-    final performance = sent
-        ? _phasePerformance(MatchSessionPhase.understanding)
-        : null;
+    final performance =
+        sent ? _phasePerformance(MatchSessionPhase.understanding) : null;
     _publish(_state.copyWith(
       phase: sent ? MatchSessionPhase.understanding : MatchSessionPhase.offline,
       userText: userText,
@@ -875,9 +883,8 @@ class MatchSessionController extends ChangeNotifier {
 
   MatchSessionState textSubmitted(String text, {required bool sent}) {
     _commands.add(const CancelPresentationReturnCommand());
-    final performance = sent
-        ? _phasePerformance(MatchSessionPhase.understanding)
-        : null;
+    final performance =
+        sent ? _phasePerformance(MatchSessionPhase.understanding) : null;
     _publish(_state.copyWith(
       userText: text,
       phase: sent ? MatchSessionPhase.understanding : MatchSessionPhase.offline,
@@ -980,8 +987,7 @@ class MatchSessionController extends ChangeNotifier {
     _duplexDegradedAt = _clock();
     _commands.add(const SendSocketCommand(
         {'type': 'duplex_event', 'event': 'duplex_degraded'}));
-    _publish(_state.copyWith(
-        notice: '连续误打断，已暂时改回半双工；稍后再开口会自动恢复抢话。'));
+    _publish(_state.copyWith(notice: '连续误打断，已暂时改回半双工；稍后再开口会自动恢复抢话。'));
   }
 
   MatchSessionState vadSentenceStreamed() {
@@ -1130,9 +1136,8 @@ class MatchSessionController extends ChangeNotifier {
     // 的第 2..n 句不再被误标 skip（整段路径不带句序号，键不变）。
     final dedupeByDeliveryKey =
         source == 'match_reaction' || source == 'backchannel';
-    final sentenceKey = (metadata.sentenceIndex ?? 0) > 0
-        ? '#s${metadata.sentenceIndex}'
-        : '';
+    final sentenceKey =
+        (metadata.sentenceIndex ?? 0) > 0 ? '#s${metadata.sentenceIndex}' : '';
     final duplicate = dedupeByDeliveryKey &&
         !_seenAudio.remember('${metadata.deliveryKey}$sentenceKey');
     final retracted = source == 'match_reaction' &&
@@ -1184,6 +1189,7 @@ class MatchSessionController extends ChangeNotifier {
     String? deliveryKey,
     required bool continuousEnabled,
     String? error,
+    bool affectsSession = true,
   }) {
     final normalizedTraceId = traceId?.trim() ?? '';
     if (normalizedTraceId.isNotEmpty) {
@@ -1206,6 +1212,7 @@ class MatchSessionController extends ChangeNotifier {
         if (reason.isNotEmpty) 'reason': reason,
       }));
     }
+    if (!affectsSession) return _state;
     switch (status) {
       case 'started':
         final performance = _state.activePresentation == null

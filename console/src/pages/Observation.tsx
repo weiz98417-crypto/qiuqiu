@@ -19,7 +19,7 @@ const hideChromeCss =
 const hideAlertingChromeCss = `${hideChromeCss} [class*="nav-toolbar"], [data-testid="navbar"] { display: none !important; } [class*="page-scroll"] { padding-top: 0 !important; }`;
 
 export default function Observation() {
-  const config = useAsync(() => consoleApi.config(), []);
+  const config = useAsync((signal) => consoleApi.config(signal), []);
   const grafanaUrl = config.data?.grafanaUrl ?? '';
 
   const injectChromeHide = () => {
@@ -54,8 +54,11 @@ export default function Observation() {
             style={{ width: '100%', height: '60vh', border: 'none' }}
           />
           <Title level={5} style={{ margin: '16px 0 8px' }}>
-            告警规则（qiuqiu-operations，钉钉 + webhook 兜底）
+            告警规则
           </Title>
+          <Paragraph type="secondary">
+            以下展示 Grafana 当前实际加载的规则。若列表为空，表示尚未加载告警规则；通知渠道需另行配置并验证送达。
+          </Paragraph>
           <iframe
             title="Grafana 告警规则"
             data-grafana-embed

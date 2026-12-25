@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Badge, Button, Card, Col, Descriptions, Empty, Input, List, Row, Select, Space, Tag, Typography } from 'antd';
 import { Link } from 'react-router-dom';
-import { consoleApi, getAccessToken, getToken } from '../api/client';
+import { consoleApi } from '../api/client';
 import type { TraceRow } from '../api/client';
+import { OpsStreamConnection } from '../api/opsStream';
+import type { OpsEventRow, OpsStreamStatus } from '../api/opsStream';
 import { WhyDrawer } from '../api/traceEvidence';
 import { INTERACTION_KINDS, kindMeta } from '../api/kinds';
 import { fmtDateTime, fmtTime } from '../api/format';
@@ -12,25 +14,10 @@ const { Text } = Typography;
 
 // 直播监听（operations-live-stream，ADR-0021）：/ws/ops 只读旁路流的运营面。
 // 隐私纪律——wire 事件不含任何正文字段，本页也只呈现元数据（kind/路由/状态/
-// 延迟），正文请循「打开比赛页」回到业务页；回合侧写循「回合回放」直达
+// 延迟），比赛事实请循「打开实战导演台」查看；回合侧写循「回合回放」直达
 // WhyDrawer（快修 P2-8：值班场景先看到延迟尖峰 → 一键取证，不再人工跨三页）。
 
-// /ws/ops 下行事件形状（backend/cmd/server/ops_stream.go OpsEventWire）。
-interface OpsEventRow {
-  type?: string;
-  kind: string;
-  matchId: string;
-  userId?: string;
-  traceId?: string;
-  deliveryState?: string;
-  playbackState?: string;
-  latencyMs?: number;
-  at: string;
-}
-
-type StreamStatus = 'connecting' | 'connected' | 'disconnected';
-
-const STATUS_META: Record<StreamStatus, { status: 'success' | 'warning' | 'error'; text: string }> = {
+const STATUS_META: Record<OpsStreamStatus, { status: 'success' | 'warning' | 'error'; text: string }> = {
   connected: { status: 'success', text: '实时流已连接' },
   connecting: { status: 'warning', text: '连接中…' },
   disconnected: { status: 'error', text: '实时流未连接' },
@@ -38,22 +25,17 @@ const STATUS_META: Record<StreamStatus, { status: 'success' | 'warning' | 'error
 
 // 事件流条数上限：只读观测流不吃内存涨（最新在上，超出即弃）。
 const MAX_ROWS = 200;
-// 重连退避：5s 起步指数翻倍、封顶 30s——/ws/ops 不可达/未授权时优雅降级，
-// 不刷错误风暴。
-const RECONNECT_BASE_MS = 5000;
-const RECONNECT_MAX_MS = 30000;
-
-// base64url 编码（UTF-8 安全）：WS 子协议令牌惯用法，语义同 runtime-e2e
-// openOpsSocket 的 Buffer.base64url；浏览器端用 TextEncoder 处理中文载荷。
-function base64urlEncode(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  bytes.forEach((byte) => {
-    binary += String.fromCharCode(byte);
-  });
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const VIEW_KEY = 'qiuqiu.console.live.view';
+function savedView(): { selectedId?: string; kind?: string; user?: string } {
+  try { return JSON.parse(sessionStorage.getItem(VIEW_KEY) || '{}'); } catch { return {}; }
 }
-
+function eventKey(row: OpsEventRow): string {
+  return row.id || [row.at, row.kind, row.matchId, row.userId, row.traceId, row.deliveryState, row.playbackState].join('|');
+}
+function mergeEvents(current: OpsEventRow[], incoming: OpsEventRow[]): OpsEventRow[] {
+  const unique = new Map([...current, ...incoming].map((row) => [eventKey(row), row]));
+  return [...unique.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_ROWS);
+}
 // 相对时间：列表行的 at 展示；超过一天回落绝对时间（fmtTime 口径）。
 function fmtRelative(at: string, now: number): string {
   const time = new Date(at).getTime();
@@ -73,23 +55,27 @@ const KIND_OPTIONS = [
 
 export default function LiveMonitor() {
   const { message: messageApi } = AntApp.useApp();
-  const [status, setStatus] = useState<StreamStatus>('connecting');
+  const [status, setStatus] = useState<OpsStreamStatus>('connecting');
   const [rows, setRows] = useState<OpsEventRow[]>([]);
-  const [selected, setSelected] = useState<OpsEventRow | null>(null);
-  const [kindFilter, setKindFilter] = useState<string>('');
-  const [userIdFilter, setUserIdFilter] = useState('');
+  const [selectedId, setSelectedId] = useState(() => savedView().selectedId || '');
+  const selected = rows.find((row) => eventKey(row) === selectedId) ?? null;
+  const [kindFilter, setKindFilter] = useState<string>(() => savedView().kind || '');
+  const [userIdFilter, setUserIdFilter] = useState(() => savedView().user || '');
+  const [historyError, setHistoryError] = useState('');
+  useEffect(() => {
+    try { sessionStorage.setItem(VIEW_KEY, JSON.stringify({ selectedId, kind: kindFilter, user: userIdFilter })); } catch { /* storage may be unavailable */ }
+  }, [selectedId, kindFilter, userIdFilter]);
   // 暂停（快修 P2-8）：冻结入列、WS 保持连接——值班先看清一条再放行新事件。
-  // 暂停期间到达的事件被丢弃（服务端无回放，不缓存），继续即恢复实时。
+  // 暂停只冻结列表，继续时从台账补齐最近记录。
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
-  // connectNonce 驱动 WS 建连 effect：退避重连与手动重连都走同一条
-  // cleanup 路径（关旧连接 + 清定时器），StrictMode 双跑也对称。
-  const [connectNonce, setConnectNonce] = useState(0);
+  const streamConnection = useRef<OpsStreamConnection | null>(null);
+  const restoreHistory = useRef<(() => void) | null>(null);
   // 回合回放（快修 P2-8）：按选中事件的 traceId 直取 trace 开 WhyDrawer。
   const [drawerTrace, setDrawerTrace] = useState<TraceRow | null>(null);
   const [replayLoading, setReplayLoading] = useState(false);
-  const attemptRef = useRef(0);
-  const reconnectTimer = useRef<number | null>(null);
+  const replayController = useRef<AbortController | null>(null);
+  const replayVersion = useRef(0);
   // 相对时间的时钟：15s 一跳，列表行的「N 秒前」保持新鲜。
   const [now, setNow] = useState(() => Date.now());
 
@@ -100,101 +86,81 @@ export default function LiveMonitor() {
   }, []);
 
   useEffect(() => {
-    // 令牌与 api() 同源：内存访问令牌优先（个人令牌 JWT 带 trace_read
-    // scope，过 UpgradeOps 运营面），机令牌兜底（legacy 通道）。
-    const token = getAccessToken() || getToken();
-    setStatus('connecting');
-    let disposed = false;
-    const protocols = token ? [`qiuqiu-auth.${base64urlEncode(token)}`] : [];
-    const socket = new WebSocket(
-      `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/ops`,
-      protocols,
-    );
-
-    socket.onopen = () => {
-      if (disposed) return;
-      attemptRef.current = 0;
-      setStatus('connected');
+    const controller = new AbortController();
+    const restore = () => {
+      void consoleApi.opsHistory(controller.signal).then(({ events }) => {
+        if (!controller.signal.aborted && !pausedRef.current) {
+          setRows((prev) => mergeEvents(prev, events));
+          setHistoryError('');
+        }
+      }).catch(() => {
+        if (!controller.signal.aborted) setHistoryError('最近记录加载失败；实时监听仍会继续，重连后重试。');
+      });
     };
-    socket.onmessage = (event) => {
-      if (disposed || typeof event.data !== 'string') return;
-      if (pausedRef.current) return;
-      let message: OpsEventRow;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (message?.type !== 'ops_event' || !message.kind) return;
-      setRows((prev) => [message, ...prev].slice(0, MAX_ROWS));
-    };
-    // 403（无 scope）/ 后端未起都汇到 onclose：只翻状态并安排退避重连，
-    // 不弹错误——静态伺服（无 WS）环境下页面也稳定渲染未连接态。
-    socket.onclose = () => {
-      if (disposed) return;
-      setStatus('disconnected');
-      const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** attemptRef.current);
-      attemptRef.current += 1;
-      reconnectTimer.current = window.setTimeout(() => {
-        if (!disposed) setConnectNonce((nonce) => nonce + 1);
-      }, delay);
-    };
-    socket.onerror = () => {
-      if (!disposed) setStatus('disconnected');
-    };
-
+    restoreHistory.current = restore;
+    restore();
+    const connection = new OpsStreamConnection({
+      onStatus: (next) => { setStatus(next); if (next === 'connected') restore(); },
+      onEvent: (event) => {
+        if (!pausedRef.current) setRows((prev) => mergeEvents([event, ...prev], []));
+      },
+    });
+    streamConnection.current = connection;
+    connection.start();
     return () => {
-      disposed = true;
-      if (reconnectTimer.current !== null) {
-        window.clearTimeout(reconnectTimer.current);
-        reconnectTimer.current = null;
-      }
-      // 先摘回调再关：主动关闭不触发 onclose 的重连调度。
-      socket.onopen = null;
-      socket.onmessage = null;
-      socket.onerror = null;
-      socket.onclose = null;
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        socket.close();
-      }
+      controller.abort();
+      restoreHistory.current = null;
+      connection.dispose();
+      if (streamConnection.current === connection) streamConnection.current = null;
     };
-  }, [connectNonce]);
+  }, []);
+
+  useEffect(() => () => replayController.current?.abort(), []);
 
   const reconnect = useCallback(() => {
-    attemptRef.current = 0;
-    if (reconnectTimer.current !== null) {
-      window.clearTimeout(reconnectTimer.current);
-      reconnectTimer.current = null;
-    }
-    setConnectNonce((nonce) => nonce + 1);
+    streamConnection.current?.reconnect();
   }, []);
 
   const togglePaused = useCallback(() => {
-    setPaused((prev) => {
-      pausedRef.current = !prev;
-      return !prev;
-    });
+    pausedRef.current = !pausedRef.current;
+    setPaused(pausedRef.current);
+    if (!pausedRef.current) restoreHistory.current?.();
+  }, []);
+
+  const selectRow = useCallback((row: OpsEventRow) => {
+    replayVersion.current += 1;
+    replayController.current?.abort();
+    replayController.current = null;
+    setReplayLoading(false);
+    setDrawerTrace(null);
+    setSelectedId(eventKey(row));
   }, []);
 
   // 回合回放：按 traceId 在该比赛最近 traces 里找行开 WhyDrawer。trace 有
   // 保留期，找不到时如实提示而不是静默失败。
   const openReplay = useCallback(async () => {
-    if (!selected?.traceId || !selected.matchId || replayLoading) return;
+    const request = selected;
+    if (!request?.traceId || !request.matchId) return;
+    replayController.current?.abort();
+    const controller = new AbortController();
+    const version = replayVersion.current;
+    replayController.current = controller;
     setReplayLoading(true);
     try {
-      const { traces } = await consoleApi.traces(selected.matchId, '', 200);
-      const found = traces.find((trace) => trace.id === selected.traceId);
+      const { traces } = await consoleApi.traces(request.matchId, '', 200, controller.signal);
+      if (controller.signal.aborted || replayVersion.current !== version) return;
+      const found = traces.find((trace) => trace.id === request.traceId);
       if (!found) {
         messageApi.warning('该回合的 trace 不在最近 200 条内（可能已过保留期）');
         return;
       }
       setDrawerTrace(found);
     } catch (err) {
-      messageApi.error(err instanceof Error ? err.message : String(err));
+      if (!controller.signal.aborted) messageApi.error(err instanceof Error ? err.message : String(err));
     } finally {
-      setReplayLoading(false);
+      if (replayController.current === controller) setReplayLoading(false);
     }
-  }, [selected, replayLoading, messageApi]);
+  }, [selected, messageApi]);
 
   const visibleRows = useMemo(() => {
     const needle = userIdFilter.trim().toLowerCase();
@@ -210,7 +176,7 @@ export default function LiveMonitor() {
   return (
     <ConsolePageShell
       title="直播监听"
-      subtitle={<Badge status={statusMeta.status} text={statusMeta.text} />}
+      subtitle={<Space direction="vertical" size={4}><Badge status={statusMeta.status} text={statusMeta.text} /><Text type="secondary">最近 200 条记录从互动台账恢复，切换页面或刷新后仍可查看。</Text>{historyError ? <Text type="warning">{historyError}</Text> : null}</Space>}
       extra={
         <Button size="small" onClick={reconnect} disabled={status === 'connected'}>
           重连
@@ -247,7 +213,7 @@ export default function LiveMonitor() {
           >
             {paused ? (
               <div style={{ marginBottom: 8 }}>
-                <Tag color="warning">已暂停——期间到达的事件不缓存，点「继续」恢复实时</Tag>
+                <Tag color="warning">已暂停列表更新，点「继续」补齐最近记录并恢复实时</Tag>
               </div>
             ) : null}
             <div style={{ maxHeight: 560, overflowY: 'auto' }}>
@@ -271,7 +237,7 @@ export default function LiveMonitor() {
                   return (
                     <List.Item
                       key={`${row.at}-${row.kind}-${row.traceId ?? row.userId ?? ''}-${index}`}
-                      onClick={() => setSelected(row)}
+                      onClick={() => selectRow(row)}
                       style={{
                         cursor: 'pointer',
                         padding: '8px 12px',
@@ -322,9 +288,9 @@ export default function LiveMonitor() {
                   >
                     回合回放
                   </Button>
-                  <Link to={`/console/match/${encodeURIComponent(selected.matchId)}`}>
+                  <Link to={`/console/match/${encodeURIComponent(selected.matchId)}/director`}>
                     <Button size="small" type="primary" disabled={!selected.matchId}>
-                      打开比赛页
+                      打开实战导演台
                     </Button>
                   </Link>
                 </Space>

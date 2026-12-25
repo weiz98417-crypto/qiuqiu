@@ -7,6 +7,7 @@ package memory
 
 import (
 	"context"
+	"qiuqiu/internal/privacy"
 )
 
 // AppendCitation 写入一条待反思引用序列(幂等:同 (user, sequence) 重复写
@@ -14,6 +15,9 @@ import (
 func (r *PostgresRecords) AppendCitation(ctx context.Context, userID string, sequence int64) error {
 	if r == nil || r.pool == nil {
 		return ErrUnavailable
+	}
+	if err := privacy.CheckDeletion(ctx, r.pool, userID); err != nil {
+		return err
 	}
 	_, err := r.pool.Exec(ctx, `
 INSERT INTO memory_citations (user_id, ledger_sequence) VALUES ($1, $2)
@@ -51,4 +55,27 @@ ORDER BY ledger_sequence DESC`, userID)
 		sequences = append(sequences, sequence)
 	}
 	return sequences, rows.Err()
+}
+
+func (r *PostgresRecords) ListCitationUsers(ctx context.Context) ([]string, error) {
+	if r == nil || r.pool == nil {
+		return nil, ErrUnavailable
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT user_id
+		FROM memory_citations
+		ORDER BY user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	users := []string{}
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return nil, err
+		}
+		users = append(users, userID)
+	}
+	return users, rows.Err()
 }

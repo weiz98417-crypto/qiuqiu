@@ -134,6 +134,7 @@ describe('Knowledge 策展台', () => {
     await waitFor(() =>
       expect(knowledgeApiMocks.list).toHaveBeenLastCalledWith(
         expect.objectContaining({ due: 'review', page: 1 }),
+        expect.any(AbortSignal),
       ),
     );
     // 再点一次关掉：参数回到无 due。
@@ -141,6 +142,7 @@ describe('Knowledge 策展台', () => {
     await waitFor(() =>
       expect(knowledgeApiMocks.list).toHaveBeenLastCalledWith(
         expect.objectContaining({ due: undefined, page: 1 }),
+        expect.any(AbortSignal),
       ),
     );
   });
@@ -154,6 +156,7 @@ describe('Knowledge 策展台', () => {
     await waitFor(() =>
       expect(knowledgeApiMocks.list).toHaveBeenLastCalledWith(
         expect.objectContaining({ status: 'pending' }),
+        expect.any(AbortSignal),
       ),
     );
   });

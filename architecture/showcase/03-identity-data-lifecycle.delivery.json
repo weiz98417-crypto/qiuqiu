@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "deliver",
+  "type": "architecture",
+  "input": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\archify\\03-identity-data-lifecycle.json",
+  "output": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\showcase\\03-identity-data-lifecycle.html",
+  "specification": {
+    "sha256": "03f33886690ed67d6ff1d2a6b4a0ef2858888c7e865ec10a4b661d38b38e39bb",
+    "bytes": 15329
+  },
+  "artifact": {
+    "sha256": "d9977a3d2f6ec09955c379ca7f3247b8b1cbaafdf16efb1f72fdc66fb17e3f50",
+    "bytes": 733930
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  },
+  "evidence": {
+    "verified": true,
+    "repository": "https://github.com/weiz98417-crypto/qiuqiu",
+    "revision": "435659041130602fab09a4a23ac6c9be110d5550",
+    "references": 36
+  }
+}

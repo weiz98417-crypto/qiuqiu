@@ -8,6 +8,12 @@ import 'client_timezone.dart';
 
 enum SocketStatus { connecting, connected, reconnecting, disconnected, failed }
 
+class SessionRefreshUnavailable implements Exception {
+  final Object cause;
+
+  const SessionRefreshUnavailable(this.cause);
+}
+
 /// 连接抽象：服务只依赖 ready/stream/sink；默认实现包装真实
 /// WebSocketChannel，测试可注入 stub（close/add 抛错等残坏形态才能
 /// 确定性复现）。
@@ -66,6 +72,10 @@ class WebSocketService {
   Stream<Uint8List> get onBinary => _binaryController.stream;
   Stream<SocketStatus> get statusStream => _statusController.stream;
 
+  void invalidateAuthentication() {
+    _stopForAuthentication(_connectionGeneration);
+  }
+
   void connect(String url, {String token = ''}) {
     if (_disposed) return;
     _url = url;
@@ -83,12 +93,20 @@ class WebSocketService {
       reconnecting ? SocketStatus.reconnecting : SocketStatus.connecting,
     );
 
+    final previousSubscription = _channelSubscription;
+    final previousChannel = _channel;
+    _channelSubscription = null;
+    _channel = null;
+    _pingTimer?.cancel();
+    await _closeConnection(previousChannel, previousSubscription);
+    if (_disposed || generation != _connectionGeneration) return;
+
     if (reconnecting && _refreshToken != null) {
       try {
         final refreshedToken = await _refreshToken!();
         if (_disposed || generation != _connectionGeneration) return;
         if (refreshedToken == null || refreshedToken.trim().isEmpty) {
-          _scheduleReconnect(generation);
+          _stopForAuthentication(generation);
           return;
         }
         _token = refreshedToken;
@@ -96,14 +114,6 @@ class WebSocketService {
         _scheduleReconnect(generation);
         return;
       }
-    }
-
-    await _channelSubscription?.cancel();
-    try {
-      // 旧连接可能已残坏：close 抛错吞掉，绝不让重连流程死在半路。
-      await _channel?.sink.close();
-    } catch (_) {
-      // 吞错后继续下面的重建。
     }
 
     try {
@@ -141,11 +151,23 @@ class WebSocketService {
   }
 
   void _handleData(dynamic data, int generation) {
-    if (_disposed || generation != _connectionGeneration) return;
+    if (_disposed || !_connected || generation != _connectionGeneration) return;
     if (data is String) {
       try {
         final decoded = jsonDecode(data);
         if (decoded is Map<String, dynamic>) {
+          if (decoded['type'] == 'auth_error' ||
+              decoded['type'] == 'auth_invalid') {
+            final reason = decoded['reasonCode'];
+            if (decoded['type'] == 'auth_error' &&
+                (reason == 'access_expired' ||
+                    reason == 'session_validation_unavailable')) {
+              _scheduleReconnect(generation);
+            } else {
+              _stopForAuthentication(generation);
+            }
+            return;
+          }
           _messageController.add(decoded);
         }
       } catch (_) {
@@ -185,6 +207,40 @@ class WebSocketService {
       if (_disposed || generation != _connectionGeneration) return;
       _open(url, reconnecting: true);
     });
+  }
+
+  void _stopForAuthentication(int generation) {
+    if (_disposed || generation != _connectionGeneration) return;
+    _connectionGeneration++;
+    _connected = false;
+    _pingTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    final channel = _channel;
+    final subscription = _channelSubscription;
+    _channel = null;
+    _channelSubscription = null;
+    unawaited(_closeConnection(channel, subscription));
+    _reconnectAttempts = _maxReconnectAttempts;
+    _emitStatus(SocketStatus.failed);
+    if (!_messageController.isClosed) {
+      _messageController.add(const {
+        'type': 'auth_invalid',
+        'reason': 'refresh_failed',
+      });
+    }
+  }
+
+  Future<void> _closeConnection(
+    SocketConnection? channel,
+    StreamSubscription<dynamic>? subscription,
+  ) async {
+    try {
+      await subscription?.cancel();
+    } catch (_) {}
+    try {
+      await channel?.sink.close();
+    } catch (_) {}
   }
 
   bool send(Map<String, dynamic> message) {

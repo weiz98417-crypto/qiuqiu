@@ -5,6 +5,7 @@ package knowledge
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"os"
@@ -21,6 +22,11 @@ const MinConfidence = 0.6
 // Embedder 是检索侧嵌入能力接缝（internal/embedding.Client 结构性满足）。
 type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
+}
+
+type EmbedderIdentity interface {
+	Model() string
+	Dimension() int
 }
 
 type Entry struct {
@@ -57,23 +63,37 @@ type Library struct {
 	store Store
 	// entriesMu 守护 entries/triggerIdx 的换血（Reload 整体替换，读取方
 	// 取快照后锁外迭代——切片只换不改，快照永远自洽）。
-	entriesMu sync.RWMutex
-	entries   []Entry
-	embedder  Embedder
-
-	mu         sync.Mutex
-	topicVecs  map[int][]float32 // 惰性嵌条目主题（topics 以空格相连）
-	triggerIdx map[string][]int  // 事件类型 → 条目下标（confidence 降序）
+	entriesMu     sync.RWMutex
+	reloadMu      sync.Mutex
+	current       *knowledgeGeneration
+	embedder      Embedder
+	warmupMu      sync.Mutex
+	warmupPending *knowledgeGeneration
+	warmupSignal  chan struct{}
+	warmupCancel  context.CancelFunc
+	warmupStop    chan struct{}
+	warmupWG      sync.WaitGroup
+	closed        bool
 
 	// cosThresholdOverride 是向量路余弦阈值的 config 覆盖(agent-internals
 	// A3:阈值 config 化);nil = 默认 defaultCosThreshold。
 	cosThresholdOverride *float64
 }
 
+type knowledgeGeneration struct {
+	entries         []Entry
+	triggerIdx      map[string][]int
+	vectors         map[string][]float32
+	vectorDimension int
+	vectorReady     bool
+	ready           chan struct{}
+}
+
 // Load 递归读取目录下全部 *.yaml 条目（子目录如 rules/、players/ 仅作
 // 组织用途）；embedder 可为 nil（纯关键词检索）。
 func Load(dir string, embedder Embedder) (*Library, error) {
-	library := &Library{embedder: embedder, topicVecs: map[int][]float32{}}
+	library := newLibrary(embedder)
+	entries := make([]Entry, 0)
 	err := filepath.WalkDir(dir, func(path string, item os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -89,14 +109,25 @@ func Load(dir string, embedder Embedder) (*Library, error) {
 		if err != nil {
 			return err
 		}
-		library.entries = append(library.entries, entry)
+		entries = append(entries, entry)
 		return nil
 	})
 	if err != nil {
+		_ = library.Close()
 		return nil, fmt.Errorf("knowledge dir: %w", err)
 	}
-	library.buildTriggerIndex()
+	library.publishGeneration(entries)
 	return library, nil
+}
+
+func newLibrary(embedder Embedder) *Library {
+	library := &Library{embedder: embedder, warmupSignal: make(chan struct{}, 1), warmupStop: make(chan struct{})}
+	if embedder == nil {
+		return library
+	}
+	library.warmupWG.Add(1)
+	go library.warmupLoop()
+	return library
 }
 
 // NewStoreLibrary 从策展存储装载条目快照（DB 为事实源的运行时读）。
@@ -104,8 +135,10 @@ func NewStoreLibrary(ctx context.Context, store Store, embedder Embedder) (*Libr
 	if store == nil {
 		return nil, fmt.Errorf("knowledge library: nil store")
 	}
-	library := &Library{store: store, embedder: embedder, topicVecs: map[int][]float32{}}
+	library := newLibrary(embedder)
+	library.store = store
 	if err := library.Reload(ctx); err != nil {
+		_ = library.Close()
 		return nil, err
 	}
 	return library, nil
@@ -117,6 +150,8 @@ func (l *Library) Reload(ctx context.Context) error {
 	if l == nil || l.store == nil {
 		return fmt.Errorf("knowledge library: reload requires a store-backed library")
 	}
+	l.reloadMu.Lock()
+	defer l.reloadMu.Unlock()
 	records, err := l.store.List(ctx)
 	if err != nil {
 		return fmt.Errorf("knowledge reload: %w", err)
@@ -125,14 +160,203 @@ func (l *Library) Reload(ctx context.Context) error {
 	for i, record := range records {
 		entries[i] = record.Entry
 	}
+	l.publishGeneration(entries)
+	return nil
+}
+
+func (l *Library) publishGeneration(entries []Entry) {
+	entries = cloneEntries(entries)
+	generation := &knowledgeGeneration{
+		entries:    entries,
+		triggerIdx: buildTriggerIndex(entries),
+		ready:      make(chan struct{}),
+	}
 	l.entriesMu.Lock()
-	l.entries = entries
-	l.buildTriggerIndex()
+	l.current = generation
 	l.entriesMu.Unlock()
-	// 换血后旧主题向量全部作废（下标与内容都可能变了），缓存清零重嵌。
-	l.mu.Lock()
-	l.topicVecs = map[int][]float32{}
-	l.mu.Unlock()
+	if l.embedder == nil {
+		close(generation.ready)
+		return
+	}
+	l.requestWarmup(generation)
+}
+
+func cloneEntries(entries []Entry) []Entry {
+	cloned := make([]Entry, len(entries))
+	for i, entry := range entries {
+		cloned[i] = cloneEntry(entry)
+	}
+	return cloned
+}
+
+func cloneEntry(entry Entry) Entry {
+	entry.Topics = append([]string(nil), entry.Topics...)
+	entry.Triggers = append([]string(nil), entry.Triggers...)
+	return entry
+}
+
+func (l *Library) requestWarmup(generation *knowledgeGeneration) {
+	l.warmupMu.Lock()
+	if l.closed {
+		l.warmupMu.Unlock()
+		return
+	}
+	l.warmupPending = generation
+	if l.warmupCancel != nil {
+		l.warmupCancel()
+	}
+	l.warmupMu.Unlock()
+	select {
+	case l.warmupSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (l *Library) warmupLoop() {
+	defer l.warmupWG.Done()
+	for {
+		select {
+		case <-l.warmupSignal:
+			l.warmupMu.Lock()
+			generation := l.warmupPending
+			l.warmupPending = nil
+			if generation == nil || l.closed {
+				l.warmupMu.Unlock()
+				continue
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			l.warmupCancel = cancel
+			l.warmupMu.Unlock()
+			l.warmupGeneration(ctx, generation)
+			cancel()
+			l.warmupMu.Lock()
+			l.warmupCancel = nil
+			pending := l.warmupPending != nil && !l.closed
+			l.warmupMu.Unlock()
+			if pending {
+				select {
+				case l.warmupSignal <- struct{}{}:
+				default:
+				}
+			}
+		case <-l.warmupStop:
+			return
+		}
+	}
+}
+
+func (l *Library) warmupGeneration(ctx context.Context, generation *knowledgeGeneration) {
+	if len(generation.entries) == 0 || l.embedder == nil {
+		close(generation.ready)
+		return
+	}
+	const maxWorkers = 4
+	workerCount := len(generation.entries)
+	if workerCount > maxWorkers {
+		workerCount = maxWorkers
+	}
+	type result struct {
+		entry  Entry
+		vector []float32
+		err    error
+	}
+	warmCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan Entry)
+	results := make(chan result, len(generation.entries))
+	var workers sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for {
+				select {
+				case <-warmCtx.Done():
+					return
+				case entry, ok := <-jobs:
+					if !ok {
+						return
+					}
+					itemCtx, itemCancel := context.WithTimeout(warmCtx, 3*time.Second)
+					vector, err := l.embedder.Embed(itemCtx, strings.Join(entry.Topics, " "))
+					itemCancel()
+					results <- result{entry: entry, vector: vector, err: err}
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for _, entry := range generation.entries {
+			select {
+			case jobs <- entry:
+			case <-warmCtx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		workers.Wait()
+		close(results)
+	}()
+
+	cache := make(map[string][]float32, len(generation.entries))
+	dimension := 0
+	completed := 0
+	failed := false
+	for item := range results {
+		completed++
+		if item.err != nil || len(item.vector) == 0 {
+			failed = true
+			cancel()
+			continue
+		}
+		if dimension == 0 {
+			dimension = len(item.vector)
+		}
+		if len(item.vector) != dimension {
+			failed = true
+			cancel()
+			continue
+		}
+		cache[embeddingCacheKey(item.entry, l.embedder, len(item.vector))] = append([]float32(nil), item.vector...)
+	}
+	if !failed && completed == len(generation.entries) && warmCtx.Err() == nil {
+		generation.vectors = cache
+		generation.vectorDimension = dimension
+		generation.vectorReady = true
+	}
+	close(generation.ready)
+}
+
+func embeddingCacheKey(entry Entry, embedder Embedder, dimensions ...int) string {
+	model := fmt.Sprintf("%T", embedder)
+	dimension := 0
+	if identity, ok := embedder.(EmbedderIdentity); ok {
+		model = identity.Model()
+		dimension = identity.Dimension()
+	}
+	if len(dimensions) > 0 {
+		dimension = dimensions[0]
+	}
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%s/%d\x00%s", model, dimension, strings.Join(entry.Topics, "\x00"))))
+	return fmt.Sprintf("%x", hash[:])
+}
+
+func (l *Library) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.warmupMu.Lock()
+	if !l.closed {
+		l.closed = true
+		if l.warmupCancel != nil {
+			l.warmupCancel()
+		}
+		close(l.warmupStop)
+	}
+	l.warmupMu.Unlock()
+	l.warmupWG.Wait()
 	return nil
 }
 
@@ -183,34 +407,43 @@ func (l *Library) Store() Store {
 	return l.store
 }
 
-// snapshot 取当前条目快照（切片头拷贝）：Reload 只整体替换不原地改，
-// 快照在锁外迭代永远自洽。
-func (l *Library) snapshot() []Entry {
+// snapshotGeneration 绑定一次请求使用的完整代际。Reload 只替换指针，
+// 因而请求在锁外继续使用旧条目、触发索引和向量缓存时仍然自洽。
+func (l *Library) snapshotGeneration() *knowledgeGeneration {
 	l.entriesMu.RLock()
-	defer l.entriesMu.RUnlock()
-	return l.entries
+	generation := l.current
+	l.entriesMu.RUnlock()
+	return generation
+}
+
+// snapshot 保留给容量查询等调用方使用；返回的切片属于不可变 generation。
+func (l *Library) snapshot() []Entry {
+	if generation := l.snapshotGeneration(); generation != nil {
+		return generation.entries
+	}
+	return nil
 }
 
 // buildTriggerIndex 建事件类型索引，同类型按 confidence 降序——TriggerLookup
-// 取最高确信条目。调用方须持有 entriesMu（Load 构造期单线程除外）。
-func (l *Library) buildTriggerIndex() {
-	l.triggerIdx = map[string][]int{}
-	entries := l.entries
+// 取最高确信条目。索引在 generation 发布前构造，发布后永不修改。
+func buildTriggerIndex(entries []Entry) map[string][]int {
+	triggerIdx := map[string][]int{}
 	for i, entry := range entries {
 		for _, trigger := range entry.Triggers {
 			trigger = strings.TrimSpace(trigger)
 			if trigger == "" {
 				continue
 			}
-			l.triggerIdx[trigger] = append(l.triggerIdx[trigger], i)
+			triggerIdx[trigger] = append(triggerIdx[trigger], i)
 		}
 	}
-	for trigger, indexes := range l.triggerIdx {
+	for trigger, indexes := range triggerIdx {
 		sort.SliceStable(indexes, func(a, b int) bool {
 			return entries[indexes[a]].Confidence > entries[indexes[b]].Confidence
 		})
-		l.triggerIdx[trigger] = indexes
+		triggerIdx[trigger] = indexes
 	}
+	return triggerIdx
 }
 
 // TriggerLookup 返回该事件类型的知识附句条目（confidence 最高的命中），
@@ -222,13 +455,15 @@ func (l *Library) TriggerLookup(eventType string) (Entry, bool) {
 	if l == nil {
 		return Entry{}, false
 	}
-	l.entriesMu.RLock()
-	entries := l.entries
-	indexes := l.triggerIdx[strings.TrimSpace(eventType)]
-	l.entriesMu.RUnlock()
+	generation := l.snapshotGeneration()
+	if generation == nil {
+		return Entry{}, false
+	}
+	entries := generation.entries
+	indexes := generation.triggerIdx[strings.TrimSpace(eventType)]
 	for _, index := range indexes {
 		if entry, ok := l.guard(entries[index]); ok {
-			return entry, true
+			return cloneEntry(entry), true
 		}
 	}
 	return Entry{}, false
@@ -258,7 +493,11 @@ func (l *Library) Search(ctx context.Context, query string) (Entry, bool) {
 	if len(top) == 0 {
 		return Entry{}, false
 	}
-	return l.guard(top[0].Entry)
+	entry, ok := l.guard(top[0].Entry)
+	if !ok {
+		return Entry{}, false
+	}
+	return cloneEntry(entry), true
 }
 
 // SearchTopN 返回按融合分降序的前 n 个候选（并列保持声明序；零分不入），
@@ -268,16 +507,20 @@ func (l *Library) SearchTopN(ctx context.Context, query string, n int) []Scored 
 	if l == nil || n <= 0 {
 		return nil
 	}
-	entries := l.snapshot()
-	if len(entries) == 0 {
+	ctx = contextOrBackground(ctx)
+	budgetCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	generation := l.snapshotGeneration()
+	if generation == nil || len(generation.entries) == 0 {
 		return nil
 	}
+	entries := generation.entries
 	normalized := strings.ToLower(strings.TrimSpace(query))
 	if normalized == "" {
 		return nil
 	}
 
-	keywordScore, vectorScore := l.scoreCandidates(ctx, entries, normalized)
+	keywordScore, vectorScore := l.scoreCandidates(budgetCtx, generation, normalized)
 
 	// 融合:双路取最高(任一路强信号即入选);全零 = 无命中。稳定排序
 	// 保持声明序——与 Search 历史的「严格大于取首」并列消歧逐字节一致。
@@ -288,25 +531,24 @@ func (l *Library) SearchTopN(ctx context.Context, query string, n int) []Scored 
 			total = vectorScore[i]
 		}
 		if total > 0 {
-			ranked = append(ranked, Scored{Entry: entries[i], Score: total})
+			ranked = append(ranked, Scored{Entry: cloneEntry(entries[i]), Score: total})
 		}
 	}
-	sort.SliceStable(ranked, func(a, b int) bool {
-		return ranked[a].Score > ranked[b].Score
-	})
-	if len(ranked) > n {
-		ranked = ranked[:n]
-	}
-	return ranked
+	return rankCandidates(budgetCtx, ranked, n)
 }
 
 // scoreCandidates 是关键词路+向量路的评分核心（SearchTopN 专用）：
 // 关键词路 Topics 双向 contains 每命中计 1 归一到条目 Topics 数，
 // Answer/Quote 正文命中加 0.5（检索面扩展）；向量路 query 嵌入对 topic
 // 向量余弦，过阈值才计分，嵌入失败该路弃权。
-func (l *Library) scoreCandidates(ctx context.Context, entries []Entry, normalized string) ([]float64, []float64) {
+func (l *Library) scoreCandidates(ctx context.Context, generation *knowledgeGeneration, normalized string) ([]float64, []float64) {
+	ctx = contextOrBackground(ctx)
+	entries := generation.entries
 	keywordScore := make([]float64, len(entries))
 	for i, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return keywordScore, make([]float64, len(entries))
+		}
 		score := 0.0
 		topicCount := 0
 		for _, topic := range entry.Topics {
@@ -329,12 +571,15 @@ func (l *Library) scoreCandidates(ctx context.Context, entries []Entry, normaliz
 	}
 
 	vectorScore := make([]float64, len(entries))
-	if l.embedder != nil {
+	if l.embedder != nil && l.awaitWarmup(ctx, generation) && generation.vectorReady {
 		queryCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 		defer cancel()
 		if queryVector, err := l.embedder.Embed(queryCtx, normalized); err == nil {
 			for i, entry := range entries {
-				vector, ok := l.topicVector(i, entry)
+				if err := ctx.Err(); err != nil {
+					break
+				}
+				vector, ok := generation.vectors[embeddingCacheKey(entry, l.embedder, generation.vectorDimension)]
 				if !ok {
 					continue
 				}
@@ -347,37 +592,74 @@ func (l *Library) scoreCandidates(ctx context.Context, entries []Entry, normaliz
 	return keywordScore, vectorScore
 }
 
+func rankCandidates(ctx context.Context, candidates []Scored, n int) []Scored {
+	if n <= 0 {
+		return nil
+	}
+	limit := n
+	if limit > len(candidates) {
+		limit = len(candidates)
+	}
+	ranked := make([]Scored, 0, limit)
+	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		position := len(ranked)
+		for i, current := range ranked {
+			if candidate.Score > current.Score {
+				position = i
+				break
+			}
+		}
+		if position >= limit {
+			continue
+		}
+		ranked = append(ranked, Scored{})
+		copy(ranked[position+1:], ranked[position:])
+		ranked[position] = candidate
+		if len(ranked) > limit {
+			ranked = ranked[:limit]
+		}
+	}
+	return ranked
+}
+
+func contextOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+const warmupWaitBudget = 100 * time.Millisecond
+
+// awaitWarmup gives an in-flight generation a small, deterministic budget. A
+// slow or failed embedder therefore degrades to keyword retrieval instead of
+// making a foreground request wait for one embedding call per entry.
+func (l *Library) awaitWarmup(ctx context.Context, generation *knowledgeGeneration) bool {
+	if generation == nil {
+		return false
+	}
+	ctx = contextOrBackground(ctx)
+	timer := time.NewTimer(warmupWaitBudget)
+	defer timer.Stop()
+	select {
+	case <-generation.ready:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
+
 // guard 应用确信度阈值：低确信条目视同不知道。
 func (l *Library) guard(entry Entry) (Entry, bool) {
 	if entry.Confidence < MinConfidence {
 		return Entry{}, false
 	}
 	return entry, true
-}
-
-func (l *Library) topicVector(index int, entry Entry) ([]float32, bool) {
-	l.mu.Lock()
-	if vector, ok := l.topicVecs[index]; ok {
-		l.mu.Unlock()
-		return vector, true
-	}
-	embedder := l.embedder
-	l.mu.Unlock()
-	if embedder == nil {
-		return nil, false
-	}
-	// 嵌入在锁外执行：持锁做网络 IO 会串行化并发查询并放大延迟。
-	embedCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	text := strings.Join(entry.Topics, " ")
-	vector, err := embedder.Embed(embedCtx, text)
-	if err != nil {
-		return nil, false
-	}
-	l.mu.Lock()
-	l.topicVecs[index] = vector
-	l.mu.Unlock()
-	return vector, true
 }
 
 func cosine(a, b []float32) float64 {

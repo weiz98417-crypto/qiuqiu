@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -36,8 +37,9 @@ class SessionCredentials {
       sessionId.isNotEmpty &&
       accessToken.isNotEmpty &&
       refreshToken.isNotEmpty &&
-      expiresAt
-          .isAfter(DateTime.now().toUtc().add(const Duration(seconds: 30)));
+      expiresAt.isAfter(
+        DateTime.now().toUtc().add(const Duration(seconds: 30)),
+      );
 }
 
 class SessionService {
@@ -51,6 +53,11 @@ class SessionService {
   final http.Client _client;
   final SessionSecretStore _secretStorage;
   final Map<String, String> _memorySecrets = <String, String>{};
+  final _logoutController = StreamController<void>.broadcast(sync: true);
+  Future<void> _storageOperation = Future<void>.value();
+  int _credentialGeneration = 0;
+
+  Stream<void> get onLogout => _logoutController.stream;
 
   SessionService({http.Client? client, SessionSecretStore? secretStorage})
       : _client = client ?? http.Client(),
@@ -60,34 +67,75 @@ class SessionService {
     required String baseUrl,
     required String deviceId,
   }) async {
+    final generation = _credentialGeneration;
     final stored = await _load();
+    _checkGeneration(generation);
     if (stored != null && stored.refreshToken.isNotEmpty) {
       try {
-        return await _refresh(baseUrl, stored.refreshToken);
+        return await _refresh(baseUrl, stored.refreshToken, generation);
       } catch (error) {
+        _checkGeneration(generation);
         if (error is SessionException && error.statusCode == 401) {
           await _clear();
-          return _anonymous(baseUrl, deviceId);
+          _checkGeneration(generation);
+          return _anonymous(baseUrl, deviceId, generation);
         }
         if (stored.isUsable) return stored;
       }
     }
-    return _anonymous(baseUrl, deviceId);
+    return _anonymous(baseUrl, deviceId, generation);
   }
 
-  /// 登录凭证缝（ADR-0020）：携带当前会话的 Bearer 调 /api/sessions/login，
-  /// 注册与切换双合一。成功后本地凭证被覆盖；userId 相比当前会话变化即
-  /// 发生了账号切换（调用方可据此提示）。
   Future<SessionCredentials> login({
     required String baseUrl,
     required String deviceId,
     required String identifier,
     required String password,
   }) async {
+    final generation = _credentialGeneration;
     final current = await ensureSession(baseUrl: baseUrl, deviceId: deviceId);
+    _checkGeneration(generation);
+    return _credentialRequest(
+      baseUrl,
+      current,
+      '/api/sessions/login',
+      identifier,
+      password,
+      generation,
+    );
+  }
+
+  Future<SessionCredentials> register({
+    required String baseUrl,
+    required String deviceId,
+    required String identifier,
+    required String password,
+  }) async {
+    final generation = _credentialGeneration;
+    final current = await ensureSession(baseUrl: baseUrl, deviceId: deviceId);
+    _checkGeneration(generation);
+    return _credentialRequest(
+      baseUrl,
+      current,
+      '/api/sessions/register',
+      identifier,
+      password,
+      generation,
+    );
+  }
+
+  Future<SessionCredentials> _credentialRequest(
+    String baseUrl,
+    SessionCredentials current,
+    String path,
+    String identifier,
+    String password,
+    int generation,
+  ) async {
+    _checkGeneration(generation);
     final response = await _client
         .post(
-          Uri.parse('${normalizeAPIBaseURL(baseUrl)}/api/sessions/login'),
+          Uri.parse('${normalizeAPIBaseURL(baseUrl)}$path'),
           headers: {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer ${current.accessToken}',
@@ -109,18 +157,18 @@ class SessionService {
     if (!credentials.isUsable) {
       throw const SessionException('incomplete login response');
     }
-    await _save(credentials);
+    await _save(credentials, generation);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _loginIdentifierKey,
-      identifier.trim().toLowerCase(),
-    );
+    _checkGeneration(generation);
+    await prefs.setString(_loginIdentifierKey, identifier.trim().toLowerCase());
     return credentials;
   }
 
   /// 登出：吊销会话并清空本地凭证。下次 ensureSession 会按 deviceId 重新
   /// 匿名——设备映射仍在，归还同一 usr_（登出不等于失忆）。
   Future<void> logout({required String baseUrl}) async {
+    _credentialGeneration++;
+    _logoutController.add(null);
     final stored = await _load();
     if (stored != null && stored.refreshToken.isNotEmpty) {
       try {
@@ -147,30 +195,30 @@ class SessionService {
     return prefs.getString(_loginIdentifierKey);
   }
 
-  Future<SessionCredentials> _anonymous(String baseUrl, String deviceId) {
+  Future<SessionCredentials> _anonymous(
+      String baseUrl, String deviceId, int generation) {
     return _request(
-      baseUrl,
-      '/api/sessions/anonymous',
-      {'deviceId': deviceId},
-    );
+        baseUrl, '/api/sessions/anonymous', {'deviceId': deviceId}, generation);
   }
 
   Future<SessionCredentials> _refresh(
-    String baseUrl,
-    String refreshToken,
-  ) {
+      String baseUrl, String refreshToken, int generation) {
     return _request(
-      baseUrl,
-      '/api/sessions/refresh',
-      {'refreshToken': refreshToken},
-    );
+        baseUrl,
+        '/api/sessions/refresh',
+        {
+          'refreshToken': refreshToken,
+        },
+        generation);
   }
 
   Future<SessionCredentials> _request(
     String baseUrl,
     String path,
     Map<String, dynamic> body,
+    int generation,
   ) async {
+    _checkGeneration(generation);
     final response = await _client
         .post(
           Uri.parse('${normalizeAPIBaseURL(baseUrl)}$path'),
@@ -192,7 +240,7 @@ class SessionService {
     if (!credentials.isUsable) {
       throw const SessionException('incomplete session response');
     }
-    await _save(credentials);
+    await _save(credentials, generation);
     return credentials;
   }
 
@@ -215,17 +263,35 @@ class SessionService {
     return credentials;
   }
 
-  Future<void> _save(SessionCredentials credentials) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_userIdKey, credentials.userId);
-    await prefs.setString(_sessionIdKey, credentials.sessionId);
-    await _writeSecret(_accessTokenKey, credentials.accessToken);
-    await _writeSecret(_refreshTokenKey, credentials.refreshToken);
-    await prefs.remove(_accessTokenKey);
-    await prefs.remove(_refreshTokenKey);
-    await prefs.setString(
-        _expiresAtKey, credentials.expiresAt.toIso8601String());
+  void _checkGeneration(int generation) {
+    if (generation != _credentialGeneration) {
+      throw const SessionException('session changed during request',
+          statusCode: 403);
+    }
   }
+
+  Future<void> _serializeStorage(Future<void> Function() action) {
+    final operation = _storageOperation.then((_) => action());
+    _storageOperation = operation.then<void>((_) {}, onError: (Object _) {});
+    return operation;
+  }
+
+  Future<void> _save(SessionCredentials credentials, int generation) =>
+      _serializeStorage(() async {
+        _checkGeneration(generation);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_userIdKey, credentials.userId);
+        await prefs.setString(_sessionIdKey, credentials.sessionId);
+        await _writeSecret(_accessTokenKey, credentials.accessToken);
+        await _writeSecret(_refreshTokenKey, credentials.refreshToken);
+        await prefs.remove(_accessTokenKey);
+        await prefs.remove(_refreshTokenKey);
+        await prefs.setString(
+          _expiresAtKey,
+          credentials.expiresAt.toIso8601String(),
+        );
+        _checkGeneration(generation);
+      });
 
   Future<String> _readSecret(String key, SharedPreferences prefs) async {
     final memoryValue = _memorySecrets[key];
@@ -261,19 +327,21 @@ class SessionService {
     } catch (_) {}
   }
 
-  Future<void> _clear() async {
-    final prefs = await SharedPreferences.getInstance();
-    await _deleteSecret(_accessTokenKey);
-    await _deleteSecret(_refreshTokenKey);
-    await prefs.remove(_userIdKey);
-    await prefs.remove(_sessionIdKey);
-    await prefs.remove(_expiresAtKey);
-    await prefs.remove(_accessTokenKey);
-    await prefs.remove(_refreshTokenKey);
-    await prefs.remove(_loginIdentifierKey);
-  }
+  Future<void> _clear() => _serializeStorage(() async {
+        final prefs = await SharedPreferences.getInstance();
+        await _deleteSecret(_accessTokenKey);
+        await _deleteSecret(_refreshTokenKey);
+        await prefs.remove(_userIdKey);
+        await prefs.remove(_sessionIdKey);
+        await prefs.remove(_expiresAtKey);
+        await prefs.remove(_accessTokenKey);
+        await prefs.remove(_refreshTokenKey);
+        await prefs.remove(_loginIdentifierKey);
+      });
 
   void close() {
+    _credentialGeneration++;
+    unawaited(_logoutController.close());
     _client.close();
   }
 }

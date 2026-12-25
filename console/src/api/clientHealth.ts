@@ -26,5 +26,5 @@ export const clientHealthKindLabels: Record<string, string> = {
 };
 
 export const clientHealthApi = {
-  snapshot: () => api<ClientHealthSnapshot>('/api/console/client-health'),
+  snapshot: (signal?: AbortSignal) => api<ClientHealthSnapshot>('/api/console/client-health', { signal }),
 };

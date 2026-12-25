@@ -43,8 +43,10 @@ func (m *StoreMemoryTools) Snapshot(ctx context.Context, matchID string) (matchs
 }
 
 func (m *StoreMemoryTools) RecentEvents(ctx context.Context, matchID string, limit int) ([]matchstate.MatchEvent, error) {
-	_ = ctx
-	events := matchstate.ActiveEvents(m.store.PublicEvents(matchID))
+	events, err := m.contextEvents(ctx, matchID)
+	if err != nil {
+		return nil, err
+	}
 	if limit > 0 && len(events) > limit {
 		events = events[:limit]
 	}
@@ -52,10 +54,13 @@ func (m *StoreMemoryTools) RecentEvents(ctx context.Context, matchID string, lim
 }
 
 func (m *StoreMemoryTools) EventsByPlayer(ctx context.Context, matchID, playerName string, limit int) ([]matchstate.MatchEvent, error) {
-	_ = ctx
 	playerName = strings.TrimSpace(playerName)
+	events, err := m.contextEvents(ctx, matchID)
+	if err != nil {
+		return nil, err
+	}
 	var out []matchstate.MatchEvent
-	for _, ev := range matchstate.ActiveEvents(m.store.PublicEvents(matchID)) {
+	for _, ev := range events {
 		if matchstate.EventHasPlayer(ev, playerName) {
 			out = append(out, ev)
 		}
@@ -64,6 +69,15 @@ func (m *StoreMemoryTools) EventsByPlayer(ctx context.Context, matchID, playerNa
 		}
 	}
 	return out, nil
+}
+
+func (m *StoreMemoryTools) contextEvents(ctx context.Context, matchID string) ([]matchstate.MatchEvent, error) {
+	if store, ok := m.store.(matchstate.ContextEventsRepository); ok {
+		return store.ContextEvents(ctx, matchID)
+	}
+	// Adapters without an atomic process read can still return authoritative
+	// facts. Independently reading the process snapshot could revive stale goals.
+	return matchstate.ActiveEvents(m.store.PublicEvents(matchID)), nil
 }
 
 func (m *StoreMemoryTools) WriteTrace(ctx context.Context, trace Trace) error {

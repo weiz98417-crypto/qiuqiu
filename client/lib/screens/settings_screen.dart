@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/preferences_service.dart';
 import '../services/session_service.dart';
+import '../services/account_data_service.dart';
 import 'login_screen.dart';
 import '../theme/app_theme.dart';
 
@@ -12,8 +13,10 @@ class SettingsScreen extends StatefulWidget {
   /// Opens the 球球懂我 page (C3); the entry hides when the caller cannot
   /// provide the session-backed portrait service.
   final VoidCallback? onOpenPortrait;
+
   /// 话痨档位变更回调（保存后触发）：走 WS set_talkativeness 即时持久化。
   final void Function(String tier)? onTalkativenessChanged;
+
   /// 登录凭证缝（ADR-0020）：提供即展示「账号与同步」段。
   final SessionService? sessions;
   final String baseUrl;
@@ -40,6 +43,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _saving = false;
   final ValueNotifier<String?> _loginIdentifier = ValueNotifier(null);
   bool _submittingLogout = false;
+  final AccountDataService _accountData = AccountDataService();
+  Future<AccountData>? _accountDataFuture;
 
   @override
   void initState() {
@@ -48,10 +53,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
       text: widget.initialProfile.nickname,
     );
     _draft = widget.initialProfile;
-    widget.sessions?.savedIdentifier().then((identifier) {
-      _loginIdentifier.value = (identifier == null || identifier.isEmpty)
+    _refreshAccountData();
+  }
+
+  Future<void> _refreshAccountData() async {
+    final sessions = widget.sessions;
+    if (sessions == null) return;
+    final identifier = await sessions.savedIdentifier();
+    if (!mounted) return;
+    _loginIdentifier.value =
+        identifier == null || identifier.isEmpty ? null : identifier;
+    setState(() {
+      _accountDataFuture = _loginIdentifier.value == null
           ? null
-          : identifier;
+          : sessions
+              .ensureSession(
+              baseUrl: widget.baseUrl,
+              deviceId: widget.deviceId,
+            )
+              .then((session) async {
+              final currentIdentifier = await sessions.savedIdentifier();
+              if (mounted) {
+                _loginIdentifier.value =
+                    currentIdentifier == null || currentIdentifier.isEmpty
+                        ? null
+                        : currentIdentifier;
+              }
+              if (currentIdentifier == null || currentIdentifier.isEmpty) {
+                throw const SessionException('登录已失效，请重新登录');
+              }
+              return _accountData.fetch(
+                baseUrl: widget.baseUrl,
+                accessToken: session.accessToken,
+              );
+            });
     });
   }
 
@@ -68,7 +103,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ),
     );
-    _loginIdentifier.value = await sessions.savedIdentifier();
+    await _refreshAccountData();
   }
 
   Future<void> _confirmLogout() async {
@@ -80,7 +115,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         title: const Text('退出登录？'),
         content: const Text(
           '退出后球球在本机还是认识你，'
-          '但换设备前将无法通过邮箱找回记忆。',
+          '但换设备前将无法通过账号找回记忆。',
         ),
         actions: [
           TextButton(
@@ -99,13 +134,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await sessions.logout(baseUrl: widget.baseUrl);
     if (!mounted) return;
     setState(() => _submittingLogout = false);
-    _loginIdentifier.value = await sessions.savedIdentifier();
+    await _refreshAccountData();
   }
 
   @override
   void dispose() {
     _loginIdentifier.dispose();
     _nicknameController.dispose();
+    _accountData.close();
     super.dispose();
   }
 
@@ -301,9 +337,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           subtitle: Text(
                             identifier == null
                                 ? '登录后，换机或重装也能找回你的看球记忆'
-                                : '你的看球记忆已与这个邮箱同步',
+                                : '看球记录按账号保存，可在同一服务地址登录查看',
                           ),
                         ),
+                        if (identifier != null)
+                          FutureBuilder<AccountData>(
+                            future: _accountDataFuture,
+                            builder: (context, snapshot) {
+                              if (snapshot.connectionState !=
+                                  ConnectionState.done) {
+                                return const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 12),
+                                  child: Text('正在读取账号中的看球记录…'),
+                                );
+                              }
+                              if (snapshot.hasError || !snapshot.hasData) {
+                                return TextButton.icon(
+                                  onPressed: _refreshAccountData,
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('账号数据暂时没读到，点击重试'),
+                                );
+                              }
+                              final data = snapshot.data!;
+                              final time = data.loadedAt;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                      '记忆印象 ${data.portraits} 条 · 共同瞬间 ${data.moments} 条 · 未完话题 ${data.threads} 条'),
+                                  const SizedBox(height: AppSpacing.sm),
+                                  Text(data.isEmpty
+                                      ? '这个账号还没有记忆记录。进入比赛和球球聊聊后，记录会保存在本账号下。'
+                                      : data.preview ?? '账号记录已读取'),
+                                  Row(children: [
+                                    Text(
+                                        '读取于 ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}'),
+                                    IconButton(
+                                      tooltip: '刷新账号记录',
+                                      onPressed: _refreshAccountData,
+                                      icon: const Icon(Icons.refresh),
+                                    ),
+                                  ]),
+                                  if (widget.onOpenPortrait != null)
+                                    TextButton.icon(
+                                      onPressed: widget.onOpenPortrait,
+                                      icon: const Icon(Icons.history),
+                                      label: const Text('查看看球记忆'),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
                         const SizedBox(height: AppSpacing.sm),
                         if (identifier == null)
                           OutlinedButton(
@@ -312,7 +396,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           )
                         else
                           OutlinedButton(
-                            onPressed: _submittingLogout ? null : _confirmLogout,
+                            onPressed:
+                                _submittingLogout ? null : _confirmLogout,
                             child: Text(
                               _submittingLogout ? '正在退出…' : '退出登录',
                             ),

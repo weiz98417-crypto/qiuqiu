@@ -378,7 +378,7 @@ func (a *Agent) Plan(ctx context.Context, input TurnInput) (TurnPlan, error) {
 		if err := a.recordChosenSilence(ctx, plan, input.MatchEvent.UserID, input.MatchEvent.Event.MatchID, input.MatchEvent.Event.ID); err != nil {
 			return TurnPlan{}, err
 		}
-		a.observeMatchEventMemory(ctx, *input.MatchEvent, response.Decision)
+		a.observeMatchEventMemory(ctx, *input.MatchEvent, response.Trace.CreatedAt)
 		return plan, nil
 	case TurnKindFirstMeeting:
 		if input.FirstMeeting == nil {

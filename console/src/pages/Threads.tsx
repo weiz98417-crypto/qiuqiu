@@ -26,7 +26,7 @@ export default function Threads() {
   const [actingThreadId, setActingThreadId] = useState<string | null>(null);
 
   const lister = useCallback(
-    () => consoleApi.threads({ userId: appliedUserId || undefined, state: stateFilter || undefined }),
+    (signal: AbortSignal) => consoleApi.threads({ userId: appliedUserId || undefined, state: stateFilter || undefined }, signal),
     [appliedUserId, stateFilter],
   );
   const threads = useAsync(lister, [appliedUserId, stateFilter]);

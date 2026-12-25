@@ -55,6 +55,10 @@ func materializeKnowledge(entries []KnowledgeEntryFixture) (*knowledge.Library, 
 		cleanup()
 		return nil, nil, err
 	}
+	cleanup = func() {
+		_ = library.Close()
+		_ = os.RemoveAll(dir)
+	}
 	return library, cleanup, nil
 }
 

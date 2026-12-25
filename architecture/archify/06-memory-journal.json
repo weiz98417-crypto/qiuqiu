@@ -1,0 +1,391 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "球球｜06 长期记忆、反思与球友手记",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "material-lineage",
+        "label": "素材与恢复",
+        "focus": [
+          "turn-material",
+          "ledger-recovery",
+          "reflection-materials",
+          "reflection-run"
+        ],
+        "note": "只提取偏好/边界、约定、情绪及指定赛事素材。turn_planned 落账后观察，不等于用户已看到或听到。交互账本可补采反思素材，须复核用户 Trace 与赛事当前公开修订；补采不重建瞬间索引。"
+      },
+      {
+        "id": "reflection-contract",
+        "label": "反思与画像",
+        "focus": [
+          "reflection-materials",
+          "reflection-run",
+          "memobase-portrait",
+          "local-portrait"
+        ],
+        "note": "启动即扫、此后每2分钟；15分钟 idle 资格、重要性累计≥1.5或每5个 idle 轮兜底，赛后只取该场素材。Observe→Flush→主张维护→按配置衰减→画像读取，检查点与租约支持重试；自动反思依赖 Memobase。"
+      },
+      {
+        "id": "recall-contract",
+        "label": "读取与用户主权",
+        "focus": [
+          "moment-index",
+          "memobase-portrait",
+          "local-portrait",
+          "memory-read"
+        ],
+        "note": "Portrait 与画像召回合并合成层及本地覆盖，编辑/墓碑优先。瞬间索引是 Observe 的独立异步旁路：有库 pgvector，无库内存；内容查询不依赖当次 embedding 成功，但索引写失败会缺素材。两种检索供回合召回，融合见 01，删除屏障见 03。"
+      },
+      {
+        "id": "independent-books",
+        "label": "提醒与话题簿",
+        "focus": [
+          "turn-material",
+          "local-books"
+        ],
+        "note": "话题由未答问题、约定、情绪、未识别话轮及获准预测产生；提醒由请求、订阅、复盘建簿。均本地独立落账，不经 Memobase 综合。话题已回应与过期分开，过期提醒可转记忆素材；恢复及投递见05。"
+      },
+      {
+        "id": "journal-lineage",
+        "label": "赛后手记与成册",
+        "focus": [
+          "reflection-run",
+          "public-match-facts",
+          "journal-build",
+          "journal-read",
+          "moment-index",
+          "memory-read"
+        ],
+        "note": "有库从赛后完成审计恢复任务，无库用反思完成回调。公开投影供事实，合并后的 Portrait 供口味；可选 LLM 失败或比分校验不通过回底稿，无素材则跳过。赛季册按用户和比赛取瞬间再限100条，历史未归场素材不自动补回；手记不自动投递聊天。"
+      }
+    ],
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "外部合成能力"
+        },
+        "backend": {
+          "label": "提取 / 处理 / 读取"
+        },
+        "database": {
+          "label": "素材 / 本地状态"
+        },
+        "frontend": {
+          "label": "阅读与成册"
+        }
+      }
+    }
+  },
+  "nodes": [
+    {
+      "id": "ledger-recovery",
+      "type": "database",
+      "label": "交互账本补采",
+      "sublabel": "有效规划 · 当前事实复核",
+      "width": 160,
+      "lane": "side",
+      "col": 0
+    },
+    {
+      "id": "turn-material",
+      "type": "backend",
+      "label": "可记忆的回合素材",
+      "sublabel": "偏好 · 约定 · 情绪 · 指定赛事",
+      "width": 160,
+      "lane": "core",
+      "col": 0
+    },
+    {
+      "id": "reflection-materials",
+      "type": "database",
+      "label": "反思素材与任务",
+      "sublabel": "稳定 ID · 消费标记 · 租约",
+      "width": 160,
+      "lane": "core",
+      "col": 1
+    },
+    {
+      "id": "moment-index",
+      "type": "database",
+      "label": "可选瞬间索引",
+      "sublabel": "内容 / 向量检索 · 共同瞬间",
+      "width": 160,
+      "lane": "index",
+      "col": 4
+    },
+    {
+      "id": "reflection-run",
+      "type": "backend",
+      "label": "带检查点反思",
+      "sublabel": "Observe · Flush · 主张维护",
+      "width": 160,
+      "lane": "core",
+      "col": 2
+    },
+    {
+      "id": "memobase-portrait",
+      "type": "external",
+      "label": "Memobase 合成画像",
+      "sublabel": "长期偏好综合 · 非比赛事实",
+      "width": 160,
+      "lane": "core",
+      "col": 3
+    },
+    {
+      "id": "local-portrait",
+      "type": "database",
+      "label": "本地画像权威层",
+      "sublabel": "操作集 · 编辑 · 墓碑 · 衰减",
+      "width": 160,
+      "lane": "side",
+      "col": 4
+    },
+    {
+      "id": "memory-read",
+      "type": "backend",
+      "label": "画像与记忆读取",
+      "sublabel": "Portrait · 三路召回 · 01",
+      "width": 160,
+      "lane": "core",
+      "col": 4
+    },
+    {
+      "id": "local-books",
+      "type": "database",
+      "label": "提醒与未完话题簿",
+      "sublabel": "独立落账 · 恢复见 05",
+      "width": 160,
+      "lane": "journal",
+      "col": 0
+    },
+    {
+      "id": "public-match-facts",
+      "type": "database",
+      "label": "公开赛后事实",
+      "sublabel": "对阵 · 比分 · 进球",
+      "width": 160,
+      "lane": "journal",
+      "col": 2
+    },
+    {
+      "id": "journal-build",
+      "type": "backend",
+      "label": "手记任务与生成",
+      "sublabel": "审计恢复 / 回调 · 底稿回退",
+      "width": 160,
+      "lane": "journal",
+      "col": 3
+    },
+    {
+      "id": "journal-read",
+      "type": "frontend",
+      "label": "球友手记与赛季册",
+      "sublabel": "阅读 · 点赞 · 删除 · 按场成册",
+      "width": 160,
+      "lane": "journal",
+      "col": 4
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "素材有选择，反思可恢复",
+      "items": [
+        "稳定素材与步骤检查点支持重试",
+        "PostgreSQL 持久化；无库为进程内状态"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "画像记口味，事实有来源",
+      "items": [
+        "本地编辑与墓碑先于画像召回",
+        "自动主张维护拦比分；手记事实取公开投影"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "三种用途各有读取入口",
+      "items": [
+        "回合记忆见 01，主动恢复见 05",
+        "手记供阅读，赛季册按场取可用瞬间"
+      ]
+    }
+  ],
+  "lanes": [
+    {
+      "id": "side",
+      "label": "账本补采与本地画像权威层"
+    },
+    {
+      "id": "core",
+      "label": "记忆主线：素材 → 反思 → 画像 → 读取"
+    },
+    {
+      "id": "journal",
+      "label": "独立台账与赛后手记"
+    },
+    {
+      "id": "index",
+      "label": "可选瞬间索引：召回与按场成册"
+    }
+  ],
+  "mainPath": [
+    "turn-material",
+    "reflection-materials",
+    "reflection-run",
+    "memobase-portrait",
+    "memory-read"
+  ],
+  "edges": [
+    {
+      "id": "recover-material",
+      "from": "ledger-recovery",
+      "to": "reflection-materials",
+      "label": "复核后补采",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "observe-material",
+      "from": "turn-material",
+      "to": "reflection-materials",
+      "label": "入队暂存",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "claim-task",
+      "from": "reflection-materials",
+      "to": "reflection-run",
+      "label": "符合反思资格",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "synthesize-portrait",
+      "from": "reflection-run",
+      "to": "memobase-portrait",
+      "label": "远端综合",
+      "variant": "emphasis",
+      "role": "main",
+      "route": "straight",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "maintain-portrait",
+      "from": "reflection-run",
+      "to": "local-portrait",
+      "label": "主张维护",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "read-synthesis",
+      "from": "memobase-portrait",
+      "to": "memory-read",
+      "label": "合成层",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "read-authority",
+      "from": "local-portrait",
+      "to": "memory-read",
+      "label": "本地覆盖优先",
+      "variant": "security",
+      "role": "branch"
+    },
+    {
+      "id": "index-moment",
+      "from": "turn-material",
+      "to": "moment-index",
+      "label": "Observe 异步索引",
+      "variant": "dashed",
+      "role": "branch",
+      "route": "return-left",
+      "fromSide": "left",
+      "toSide": "left"
+    },
+    {
+      "id": "thread-candidate",
+      "from": "turn-material",
+      "to": "local-books",
+      "label": "话题候选",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "journal-trigger",
+      "from": "reflection-run",
+      "to": "journal-build",
+      "label": "赛后完成",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "journal-facts",
+      "from": "public-match-facts",
+      "to": "journal-build",
+      "label": "事实素材",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "journal-output",
+      "from": "journal-build",
+      "to": "journal-read",
+      "label": "存储手记",
+      "variant": "emphasis",
+      "role": "branch"
+    },
+    {
+      "from": "memory-read",
+      "to": "journal-build",
+      "variant": "default",
+      "role": "branch",
+      "label": "Portrait 口味",
+      "id": "journal-taste"
+    },
+    {
+      "id": "recall-moments",
+      "from": "moment-index",
+      "to": "memory-read",
+      "label": "内容 / 向量检索",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "album-moments",
+      "from": "moment-index",
+      "to": "journal-read",
+      "label": "按场读取瞬间",
+      "variant": "dashed",
+      "role": "branch"
+    }
+  ],
+  "semanticChecks": {
+    "requiredEdges": [
+      {
+        "from": "turn-material",
+        "to": "moment-index"
+      },
+      {
+        "from": "moment-index",
+        "to": "memory-read"
+      },
+      {
+        "from": "moment-index",
+        "to": "journal-read"
+      },
+      {
+        "from": "memory-read",
+        "to": "journal-build"
+      }
+    ]
+  }
+}

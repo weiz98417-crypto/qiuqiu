@@ -67,3 +67,10 @@ scripts/wake-eval/node_modules/
 client/assets/wake/model/*
 !client/assets/wake/model/.gitkeep
 turn_dataset/
+
+# Handoff bundle (large images/binaries/local snapshot env; kept locally, not pushed)
+handoff/
+SHA256SUMS.txt
+先看这里-源码与数据.md
+启动演示.cmd
+

@@ -12,7 +12,7 @@ const { Text } = Typography;
 // 显示原因——门控在服务端 PATCH 也拦（409），前端置灰只是体验层。
 // 卡自带标题与边框（运营概览九格惯例：一格一张 Card，不嵌套）。
 export default function TtsSupplyCard() {
-  const { data, loading, error, reload } = useAsync<TtsSupplyState>(() => ttsSupplyApi.get(), []);
+  const { data, loading, error, reload } = useAsync<TtsSupplyState>((signal) => ttsSupplyApi.get(signal), []);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);

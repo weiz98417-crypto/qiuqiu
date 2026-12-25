@@ -13,7 +13,8 @@ import (
 )
 
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	lockPool *pgxpool.Pool
 }
 
 func OpenPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, error) {
@@ -25,12 +26,27 @@ func OpenPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore,
 		pool.Close()
 		return nil, err
 	}
-	return &PostgresStore{pool: pool}, nil
+	lockPool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if err := lockPool.Ping(ctx); err != nil {
+		lockPool.Close()
+		pool.Close()
+		return nil, err
+	}
+	return &PostgresStore{pool: pool, lockPool: lockPool}, nil
 }
 
 func (s *PostgresStore) Close() {
-	if s != nil && s.pool != nil {
-		s.pool.Close()
+	if s != nil {
+		if s.lockPool != nil {
+			s.lockPool.Close()
+		}
+		if s.pool != nil {
+			s.pool.Close()
+		}
 	}
 }
 
@@ -38,10 +54,10 @@ func (s *PostgresStore) Status(ctx context.Context, userID string) (Status, erro
 	var status Status
 	var requestedAt, completedAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT user_id, COALESCE(job_id, ''), status, scope, reason, requested_at, completed_at, error
+		SELECT user_id, COALESCE(job_id, ''), status, scope, reason, requested_at, completed_at, error, phase, attempts
 		FROM privacy_tombstones
 		WHERE user_id = $1
-	`, userID).Scan(&status.UserID, &status.JobID, &status.Status, &status.Scope, &status.Reason, &requestedAt, &completedAt, &status.Error)
+	`, userID).Scan(&status.UserID, &status.JobID, &status.Status, &status.Scope, &status.Reason, &requestedAt, &completedAt, &status.Error, &status.Phase, &status.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Status{UserID: userID, Status: "active", Scope: "all"}, nil
 	}
@@ -50,6 +66,7 @@ func (s *PostgresStore) Status(ctx context.Context, userID string) (Status, erro
 	}
 	if requestedAt != nil {
 		status.RequestedAt = requestedAt.UTC()
+		status.BackupExpiresAt = requestedAt.UTC().Add(30 * 24 * time.Hour)
 	}
 	if completedAt != nil {
 		status.CompletedAt = completedAt.UTC()
@@ -61,10 +78,10 @@ func (s *PostgresStore) StatusByJob(ctx context.Context, jobID string) (Status, 
 	var status Status
 	var requestedAt, completedAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT user_id, COALESCE(job_id, ''), status, scope, reason, requested_at, completed_at, error
+		SELECT user_id, COALESCE(job_id, ''), status, scope, reason, requested_at, completed_at, error, phase, attempts
 		FROM privacy_tombstones
 		WHERE job_id = $1
-	`, jobID).Scan(&status.UserID, &status.JobID, &status.Status, &status.Scope, &status.Reason, &requestedAt, &completedAt, &status.Error)
+	`, jobID).Scan(&status.UserID, &status.JobID, &status.Status, &status.Scope, &status.Reason, &requestedAt, &completedAt, &status.Error, &status.Phase, &status.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, ErrNotFound
 	}
@@ -73,6 +90,7 @@ func (s *PostgresStore) StatusByJob(ctx context.Context, jobID string) (Status, 
 	}
 	if requestedAt != nil {
 		status.RequestedAt = requestedAt.UTC()
+		status.BackupExpiresAt = requestedAt.UTC().Add(30 * 24 * time.Hour)
 	}
 	if completedAt != nil {
 		status.CompletedAt = completedAt.UTC()
@@ -177,6 +195,29 @@ func (s *PostgresStore) Export(ctx context.Context, userID string) (Export, erro
 	`, userID); err != nil {
 		return Export{}, err
 	}
+	export.Data = make(map[string][]map[string]any)
+	for _, table := range userTables {
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
+			return Export{}, err
+		}
+		if !exists {
+			continue
+		}
+		records, queryErr := queryMaps(ctx, s.pool, `SELECT * FROM `+pgx.Identifier{table}.Sanitize()+` WHERE user_id=$1`, userID)
+		if queryErr != nil {
+			return Export{}, queryErr
+		}
+		for _, record := range records {
+			for _, secret := range []string{"password_hash", "token_hash", "refresh_token", "access_token", "lease_id"} {
+				delete(record, secret)
+			}
+		}
+		export.Data[table] = records
+	}
+	if err := CheckDeletion(ctx, s.pool, userID); err != nil {
+		return Export{}, err
+	}
 	return export, nil
 }
 
@@ -207,6 +248,21 @@ func (s *PostgresStore) RequestDeletion(ctx context.Context, userID, reason stri
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, err
 	}
+	if err == nil && (existing.Status == "pending" || existing.Status == "failed") {
+		if existing.Reason == "" {
+			existing.Reason = "user_request"
+		}
+		if _, updateErr := tx.Exec(ctx, `UPDATE privacy_tombstones SET status = 'pending', reason = 'user_request', error = '', updated_at = requested_at WHERE user_id = $1`, userID); updateErr != nil {
+			return Status{}, updateErr
+		}
+		if commitErr := tx.Commit(ctx); commitErr != nil {
+			return Status{}, commitErr
+		}
+		existing.Status = "pending"
+		existing.Reason = "user_request"
+		existing.Error = ""
+		return existing, nil
+	}
 	now := time.Now().UTC()
 	jobID := NewJobID()
 	if _, err := tx.Exec(ctx, `
@@ -215,13 +271,13 @@ func (s *PostgresStore) RequestDeletion(ctx context.Context, userID, reason stri
 		ON CONFLICT (user_id) DO UPDATE SET
 			job_id = EXCLUDED.job_id, scope = EXCLUDED.scope, status = 'pending', reason = EXCLUDED.reason,
 			requested_at = EXCLUDED.requested_at, completed_at = NULL, error = '', updated_at = EXCLUDED.updated_at
-	`, userID, jobID, reason, now); err != nil {
+	`, userID, jobID, "user_request", now); err != nil {
 		return Status{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Status{}, err
 	}
-	return Status{UserID: userID, JobID: jobID, Status: "pending", Scope: "all", Reason: reason, RequestedAt: now}, nil
+	return Status{UserID: userID, JobID: jobID, Status: "pending", Scope: "all", Reason: "user_request", RequestedAt: now, Phase: "requested"}, nil
 }
 
 func (s *PostgresStore) ProcessDeletion(ctx context.Context, userID string) (err error) {
@@ -253,24 +309,15 @@ func (s *PostgresStore) ProcessDeletion(ctx context.Context, userID string) (err
 	if status == "completed" {
 		return nil
 	}
-	for _, query := range []string{
-		`DELETE FROM delivery_ledger WHERE user_id = $1`,
-		`DELETE FROM interaction_ledger WHERE user_id = $1`,
-		`DELETE FROM anonymous_device_identities WHERE user_id = $1`,
-		`DELETE FROM pending_match_observations WHERE user_id = $1`,
-		`DELETE FROM conversation_turns WHERE user_id = $1`,
-		`DELETE FROM agent_traces WHERE user_id = $1`,
-		`DELETE FROM relationship_memories WHERE user_id = $1`,
-		`DELETE FROM relationship_states WHERE user_id = $1`,
-		`DELETE FROM match_companion_states WHERE user_id = $1`,
-		`DELETE FROM interaction_decisions WHERE user_id = $1`,
-		`DELETE FROM user_sessions WHERE user_id = $1`,
-		// C3 portrait override layer (migrations/041): the local tombstones
-		// and edits die with the account; the store's CheckDeletion gate
-		// already hid them from every read while deletion was pending.
-		`DELETE FROM portrait_overlays WHERE user_id = $1`,
-	} {
-		if _, err = tx.Exec(ctx, query, userID); err != nil {
+	for _, table := range userTables {
+		var exists bool
+		if err = tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		if _, err = tx.Exec(ctx, `DELETE FROM `+pgx.Identifier{table}.Sanitize()+` WHERE user_id=$1`, userID); err != nil {
 			return err
 		}
 	}
@@ -288,10 +335,7 @@ func (s *PostgresStore) ProcessDeletion(ctx context.Context, userID string) (err
 }
 
 func (s *PostgresStore) markDeletionFailed(ctx context.Context, userID string, deletionErr error) error {
-	errorText := strings.TrimSpace(deletionErr.Error())
-	if len(errorText) > 2048 {
-		errorText = errorText[:2048]
-	}
+	errorText := "cleanup_failed"
 	_, err := s.pool.Exec(ctx, `
 		UPDATE privacy_tombstones
 		SET status = 'failed', error = $2, updated_at = now()
@@ -302,6 +346,9 @@ func (s *PostgresStore) markDeletionFailed(ctx context.Context, userID string, d
 
 func (s *PostgresStore) CleanupExpired(ctx context.Context) error {
 	for _, query := range []string{
+		`UPDATE privacy_tombstones SET job_id = NULL, phase = '', attempts = 0, error = '', lease_id = '', lease_until = NULL,
+		 next_attempt_at = requested_at, updated_at = completed_at
+		 WHERE status = 'completed' AND job_id IS NOT NULL AND completed_at <= now() - interval '30 days'`,
 		`DELETE FROM delivery_ledger WHERE expires_at IS NOT NULL AND expires_at <= now()`,
 		`DELETE FROM interaction_ledger WHERE expires_at <= now()`,
 		`DELETE FROM anonymous_device_identities WHERE expires_at <= now()`,

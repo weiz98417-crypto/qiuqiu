@@ -52,7 +52,7 @@ func (s *queueMomentSource) MomentsForMatch(ctx context.Context, userID, matchID
 	if s == nil || s.memories == nil {
 		return nil
 	}
-	moments, err := s.memories.ListMoments(ctx, userID, 100, 0)
+	moments, err := s.memories.ListMomentsForMatch(ctx, userID, matchID, 100)
 	if err != nil {
 		return nil
 	}
@@ -67,37 +67,53 @@ func (s *queueMomentSource) MomentsForMatch(ctx context.Context, userID, matchID
 
 // afterPostMatch 是 post_match 分支的手记挂点（生成尽力而为，失败只记日志）。
 func (s *journalService) afterPostMatch(ctx context.Context, userID, matchID string) {
+	if _, err := s.generatePostMatch(ctx, userID, matchID); err != nil {
+		log.Printf("journal generation failed: %v", err)
+	}
+}
+
+func (s *journalService) generatePostMatch(ctx context.Context, userID, matchID string) (bool, error) {
 	if s == nil || s.store == nil || strings.TrimSpace(matchID) == "" {
-		return
+		return false, nil
 	}
 	journalCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	facts, portrait := s.material(journalCtx, userID, matchID)
+	facts, portrait, err := s.material(journalCtx, userID, matchID)
+	if err != nil {
+		return false, err
+	}
 	if facts == nil {
-		return
+		return false, nil
 	}
 	if _, err := journal.Generate(journalCtx, s.store, s.generator, userID, *facts, portrait); err != nil {
-		log.Printf("journal: generate for user %q match %q: %v", userID, matchID, err)
+		return true, err
 	}
+	return true, nil
 }
 
 // material 从账本终场投影与画像取生成素材。账本缺该场事实（未托管/已清）
 // 返回 nil——手记只写真实看过的比赛。
-func (s *journalService) material(ctx context.Context, userID, matchID string) (*journal.MatchFacts, []journal.PortraitLine) {
-	snapshot := s.matches.PublicSnapshot(matchID)
+func (s *journalService) material(ctx context.Context, userID, matchID string) (*journal.MatchFacts, []journal.PortraitLine, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	config, _, snapshot, err := recoveryProjection(ctx, s.matches, matchID)
+	if err != nil {
+		return nil, nil, err
+	}
 	if strings.TrimSpace(snapshot.HomeTeam) == "" || strings.TrimSpace(snapshot.AwayTeam) == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if snapshot.Score.Home == 0 && snapshot.Score.Away == 0 && len(snapshot.KeyEvents) == 0 {
 		// 0-0 且无事件：无素材支撑（防把空账本写成「0-0 闷平」）。
-		return nil, nil
+		return nil, nil, nil
 	}
 	facts := &journal.MatchFacts{
 		MatchID:  matchID,
 		HomeTeam: snapshot.HomeTeam,
 		AwayTeam: snapshot.AwayTeam,
 		Score:    fmt.Sprintf("%d-%d", snapshot.Score.Home, snapshot.Score.Away),
-		Season:   s.seasonLabel(matchID),
+		Season:   s.seasonLabel(config),
 	}
 	for _, event := range snapshot.KeyEvents {
 		if event.EventType != "goal" {
@@ -129,17 +145,15 @@ func (s *journalService) material(ctx context.Context, userID, matchID string) (
 			}
 		}
 	}
-	return facts, portrait
+	return facts, portrait, nil
 }
 
 // journalSeasonLabel 从比赛配置推导赛季标签（kickoff 年份；无 kickoff 用
 // 当前年）——赛季册的装订键。
-func (s *journalService) seasonLabel(matchID string) string {
-	if s != nil && s.matches != nil {
-		if config := s.matches.Config(matchID); strings.TrimSpace(config.Kickoff) != "" {
-			if parsed, err := time.Parse(time.RFC3339, config.Kickoff); err == nil {
-				return fmt.Sprintf("%d", parsed.Year())
-			}
+func (s *journalService) seasonLabel(config matchstate.MatchConfig) string {
+	if strings.TrimSpace(config.Kickoff) != "" {
+		if parsed, err := time.Parse(time.RFC3339, config.Kickoff); err == nil {
+			return fmt.Sprintf("%d", parsed.Year())
 		}
 	}
 	return fmt.Sprintf("%d", time.Now().Year())

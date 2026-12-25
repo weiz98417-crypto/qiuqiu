@@ -1,48 +1,40 @@
 # 球球架构图集
 
-这组图分成三层：先用产品级视角讲清楚系统阶段、Agent 职责和逻辑技术分层，再用技术模块图解释真实运行边界，最后用 C4、时序、数据流和部署图下钻到工程实现。
+本版采用一套连续新编号：**00–10 为 11 张现状主图，11 为演进附录，共 12 张**。编号、标题、文件名及制作状态以 [atlas-manifest.json](E:/Documents/球球/qiuqiu-master/architecture/atlas-manifest.json) 为唯一目录依据。
 
-## 入口
+从 [图集入口](E:/Documents/球球/qiuqiu-master/architecture/showcase/index.html) 开始阅读。当前已制作的 00–06 按新编号重新生成、冻结并验收；07–11 待制作，不能作为已完成交付项。每张图的最终校验和截图审阅结论以同名验收记录为准。
 
-- `showcase/` 下的整合讲解页（HTML）是 Archify `deliver` 的本地生成物，不入库；需要查看时基于 `archify/*.json` 重新执行 `archify deliver` 生成。
-- 需要单张图的交互追踪、搜索和演示模式时，使用生成页自带的功能；需要代码评审或文档嵌入时，使用生成页的 SVG 导出或截图。
+入口沿用原版“球球｜架构图集”的深色背景、橙色编号与双列分组目录，点击条目直接进入对应单图；浏览器返回即可回到目录。[原入口路径](E:/Documents/球球/qiuqiu-master/architecture/index.html) 也可打开图集。00–06 的 [教师逐字稿](E:/Documents/球球/qiuqiu-master/architecture/lectures/00-06-教师逐字稿.md) 独立保存，包含节点讲解、课堂互动和源码备查；展示 HTML 不包含讲稿或讲稿链接。
 
-## 阅读顺序
+## 阅读目录
 
-先读 00 总图，再读 A1 Agent Core、A2-L 技术架构分层、A2-M 技术模块地图和 A3 控制面与可靠性；这五张图分别对应 5 段主链、真实决策闭环、逻辑层级、运行边界矩阵和可靠性控制闭环。之后沿工程图继续下钻。
+| 编号 | 主题 | 当前交付 |
+| --- | --- | --- |
+| 00 | 系统总览 | [查看](E:/Documents/球球/qiuqiu-master/architecture/showcase/00-system-overview.html) · [验收](E:/Documents/球球/qiuqiu-master/architecture/showcase/00-system-overview.receipt.md) |
+| 01 | 陪伴决策与人味运行时 | [查看](E:/Documents/球球/qiuqiu-master/architecture/showcase/01-companion-decision.html) · [验收](E:/Documents/球球/qiuqiu-master/architecture/showcase/01-companion-decision.receipt.md) |
+| 02 | 技术模块与依赖 | [查看](E:/Documents/球球/qiuqiu-master/architecture/showcase/02-technical-modules.html) · [验收](E:/Documents/球球/qiuqiu-master/architecture/showcase/02-technical-modules.receipt.md) |
+| 03 | 身份、权限与用户数据生命周期 | [查看](E:/Documents/球球/qiuqiu-master/architecture/showcase/03-identity-data-lifecycle.html) · [验收](E:/Documents/球球/qiuqiu-master/architecture/showcase/03-identity-data-lifecycle.receipt.md) |
+| 04 | 用户语音时序 | [查看](E:/Documents/球球/qiuqiu-master/architecture/showcase/04-user-voice.html) · [验收](E:/Documents/球球/qiuqiu-master/architecture/showcase/04-user-voice.receipt.md) |
+| 05 | 主动触发与调度 | [查看](E:/Documents/球球/qiuqiu-master/architecture/showcase/05-proactive-scheduling.html) · [验收](E:/Documents/球球/qiuqiu-master/architecture/showcase/05-proactive-scheduling.receipt.md) |
+| 06 | 长期记忆、反思与球友手记 | [查看](E:/Documents/球球/qiuqiu-master/architecture/showcase/06-memory-journal.html) · [验收](E:/Documents/球球/qiuqiu-master/architecture/showcase/06-memory-journal.receipt.md) |
+| 07 | 当前服务与部署拓扑 | 待制作 |
+| 08 | 投递状态与回执契约 | 待制作 |
+| 09 | 事实资格与发布恢复 | 待制作 |
+| 10 | 证据、观测与评测 | 待制作 |
+| 11 | 演进附录 | 待制作 |
 
-| 顺序 | 图 | 读者 | 事实源 |
-| --- | --- | --- | --- |
-| 00 | 全链路总图 | 全员 | `archify/00-overview.json` |
-| A1 | Agent Core 决策闭环 | Agent、后端、评测 | `archify/agent-core.json` + `backend/internal/companion/agent.go` |
-| A2-L | 技术架构分层（逻辑职责） | 学习者、架构、研发 | `archify/technical-layers.json` |
-| A2-M | 技术模块地图 | 学习者、架构、研发 | `archify/technical-modules.json` + 宣传稿模块矩阵 |
-| A3 | 控制面与可靠性 | 后端、运维、安全、评测 | `archify/08-control-reliability.json` |
-| 01 | 系统上下文 | 产品、架构、合作方 | `archify/01-context.json` |
-| 02 | MVP 容器 | 客户端、后端、运维 | `archify/02-containers-mvp.json` |
-| 03 | 用户语音时序 | 客户端、后端、AI | `archify/03-runtime-voice.json` |
-| 04 | 比赛事件时序 | 事件、AI、运营 | `archify/04-runtime-match-event.json` |
-| 05 | 事件与数据流 | 后端、数据、可靠性 | `archify/05-event-flow.json` |
-| 06 | MVP 部署 | 开发、运维 | `archify/06-deployment-mvp.json` |
-| 07 | 生产部署目标 | 运维、安全、成本评审 | `archify/07-deployment-production.json` |
-| 09 | 实时接口与投递契约 | 客户端、后端、协议评审 | `archify/09-realtime-contract.json` |
-| 10 | 事实与可靠性状态 | 事实、消息、恢复评审 | `archify/10-fact-reliability.json` |
-| 11 | 表现、评测与运维闭环 | 客户端、评测、运维 | `archify/11-delivery-assurance.json` |
+00 帮助定位系统和专题，01–03 解释决策、职责和数据权限，04–06 展开运行链路，07–10 解释实际部署及工程契约，11 说明有依据的待实现或待验证事项。各图的独立问题及边界见 [分工与源码复核记录](E:/Documents/球球/qiuqiu-master/architecture/diagram-plan-review.md)。
 
-## 维护规则
+## 文件与维护
 
-1. C4 静态层级和部署事实维护在 `structurizr/workspace.dsl`。
-2. 总图、Agent Core、技术模块图、时序图和数据流维护在 `archify/*.json`。
-3. HTML 是 Archify `deliver` 生成物，不入库，不手工修改。
-4. “逻辑职责”表示当前代码中的责任边界，不暗示独立进程；`planned` 节点代表路线图，不代表当前已部署能力。
-5. Redis 在图中表示会话、短期状态和协调；它不是事实源。PostgreSQL + Outbox 才是可追溯事实和事务消息底座。
-6. 09–11 是工程合同级补充视图：09 约定实时消息怎么传，10 约定事实和失败如何变状态，11 约定表现结果如何回执并进入评测和收缩。它们不替代 01–07 的边界、时序和部署图。
-7. 代码、配置或部署发生变化时，先更新源模型，再重新校验和交付。
+- `archify/<新编号与主题>.json` 是本版图的可编辑事实源，事实必须对应真实代码和配置；源码引用不能只来自旧图。
+- `showcase/` 是同名交付成品、验收记录、浏览器证据及截图，HTML 由 Archify 生成，不手工改图。阅读、搜索、演示及导出使用页面自带功能。
+- `scripts/build-index.mjs` 根据 manifest 与 `scripts/atlas-index.template.html` 生成统一图集入口，模板沿用原版导航的布局与样式；不重新生成或改写已经冻结的单张图。
+- `lectures/chapters/` 保存 00–06 分章教师稿，`scripts/build-lecture.mjs` 将课堂正文和源码备查分别合并成独立总稿；源码或图稿变化后应先复核分章内容再生成总稿。
+- 图名、正文下钻引用、文件名和图集导航统一使用 manifest 的编号。新编号含义固定，未完成项不得借用历史图填充。
+- 每次修改源图后，重新校验、生成并冻结成品，更新哈希和字节数绑定，执行 1440×900、1600×1000、1920×1080、2048×1320 浏览器检查，并实际审阅浅深色截图。
+- 主要业务能力在总览完整覆盖；相同流程、状态规则或恢复条件只在所属专题详细展开。逻辑职责、独立进程、已配置能力和已部署状态分别说明。
+- Redis 按真实消费者绘制：Memobase 专用 Redis 已有缓存、队列及锁的实现；主 Redis 的配置存在，不等于 Go 已有会话协调消费者。PostgreSQL、Outbox、Memobase 和本地覆盖的职责须分别取证。
+- 除专有技术名词、协议和源码标识外，使用中文。色彩配合线型、文字表达语义，不能单靠颜色区分现状与规划。
 
-## 视觉约束
-
-图集沿用球球设计系统的夜场转播语气：`#070B12` 夜空、暖白文字、橙色主链路、绿色事实层。颜色不是唯一语义，线型和文字同时表达当前态、异步态与规划态。
-
-阅读尺度以 05 事件与数据流图为基准：03、04 两张时序图保持全链路首屏可见，02、06 两张 MVP 工程图收紧横向画布，避免节点文字因留白过宽而缩小。
-
-尺寸说明：`1440×900` 与 `1920×1080` 是浏览器验收视口，不是 HTML 图的固定像素尺寸。Archify 使用逻辑 `viewBox` 配合响应式 Viewer，同一张图可以在 1920×1080 屏幕展示；若把逻辑画布直接扩大到 1920，节点和文字会按比例缩小。需要演示或 PPT 素材时，在 Viewer 的导出菜单生成整图 PNG/SVG，或在 1920×1080 浏览器视口截图。
+编号统一前的混合快照已移入 [历史归档说明](E:/Documents/球球/qiuqiu-master/architecture/history/2026-10-15-before-renumber/README.md)，退出正式交付导航。原 Structurizr DSL 仅作历史参考，当前没有已验证的新 DSL，见 [Structurizr 状态说明](E:/Documents/球球/qiuqiu-master/architecture/structurizr/README.md)。

@@ -43,12 +43,17 @@ type MatchContext struct {
 }
 
 type Extraction struct {
+	Composition   *VoiceComposition      `json:"composition,omitempty"`
 	Team          string                 `json:"team"`
 	EventType     string                 `json:"eventType"`
 	Participants  []ExtractedParticipant `json:"participants"`
 	Description   string                 `json:"description"`
 	OccurredClock string                 `json:"occurredClock"`
 	Confidence    float64                `json:"confidence"`
+}
+type VoiceComposition struct {
+	Actions  []matchstate.FootballAction `json:"actions"`
+	Outcomes []matchstate.FormalOutcome  `json:"outcomes"`
 }
 
 type ExtractedParticipant struct {
@@ -80,12 +85,13 @@ type Draft struct {
 }
 
 type Result struct {
-	Transcript    string   `json:"transcript"`
-	ASRProvider   string   `json:"asrProvider,omitempty"`
-	ASRConfidence float64  `json:"asrConfidence,omitempty"`
-	Draft         Draft    `json:"draft"`
-	Warnings      []string `json:"warnings"`
-	Ready         bool     `json:"ready"`
+	Composition   *VoiceComposition `json:"composition,omitempty"`
+	Transcript    string            `json:"transcript"`
+	ASRProvider   string            `json:"asrProvider,omitempty"`
+	ASRConfidence float64           `json:"asrConfidence,omitempty"`
+	Draft         Draft             `json:"draft"`
+	Warnings      []string          `json:"warnings"`
+	Ready         bool              `json:"ready"`
 }
 
 type Transcription struct {
@@ -150,6 +156,7 @@ func (service *Service) Build(ctx context.Context, request Request, match MatchC
 		return Result{}, err
 	}
 	extraction = enrichExtraction(extraction, transcript, match.Config)
+	result.Composition = voiceComposition(extraction.Composition, match.Config)
 	description := strings.TrimSpace(extraction.Description)
 	if isNonEventDescription(description) {
 		description = ""
@@ -507,7 +514,7 @@ func parseClock(value string) (int, bool) {
 
 func validClockPeriod(period string) bool {
 	switch strings.TrimSpace(period) {
-	case "pre_match", "first_half", "halftime", "second_half", "extra_time", "fulltime":
+	case "pre_match", "first_half", "halftime", "second_half", "extra_time", "fulltime", "pre_extra_time", "extra_time_first_half", "extra_time_halftime", "extra_time_second_half", "pre_shootout", "shootout":
 		return true
 	default:
 		return false

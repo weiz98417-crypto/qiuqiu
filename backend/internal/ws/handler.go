@@ -23,11 +23,13 @@ import (
 const authProtocolPrefix = "qiuqiu-auth."
 
 type Hub struct {
-	cfg                  *config.Config
-	sessionAuthenticator sessionAuthenticator
-	mu                   sync.Mutex
-	conns                map[*websocket.Conn]string
-	ipCounts             map[string]int
+	cfg                   *config.Config
+	sessionAuthenticator  sessionAuthenticator
+	operatorAuthenticator func(*http.Request) (auth.Claims, bool)
+	mu                    sync.Mutex
+	conns                 map[*websocket.Conn]string
+	users                 map[*websocket.Conn]string
+	ipCounts              map[string]int
 }
 
 type sessionAuthenticator interface {
@@ -38,12 +40,20 @@ func NewHub(cfg *config.Config) *Hub {
 	return &Hub{
 		cfg:      cfg,
 		conns:    make(map[*websocket.Conn]string),
+		users:    make(map[*websocket.Conn]string),
 		ipCounts: make(map[string]int),
 	}
 }
 
 func (h *Hub) WithSessionAuthenticator(authenticator sessionAuthenticator) *Hub {
 	h.sessionAuthenticator = authenticator
+	return h
+}
+
+// WithOperatorAuthenticator shares the console's JWT and personal-token
+// resolution with the operations stream, independently of user sessions.
+func (h *Hub) WithOperatorAuthenticator(authenticator func(*http.Request) (auth.Claims, bool)) *Hub {
+	h.operatorAuthenticator = authenticator
 	return h
 }
 
@@ -77,6 +87,10 @@ func (h *Hub) upgradeWithIdentity(w http.ResponseWriter, r *http.Request) (*webs
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return nil, func() {}, auth.Claims{}, fmt.Errorf("unauthorized")
 	}
+	return h.upgradeAuthenticated(w, r, claims, protocol)
+}
+
+func (h *Hub) upgradeAuthenticated(w http.ResponseWriter, r *http.Request, claims auth.Claims, protocol string) (*websocket.Conn, func(), auth.Claims, error) {
 	clientIP := remoteIP(r.RemoteAddr)
 	h.mu.Lock()
 	if h.ipCounts[clientIP] >= h.cfg.MaxConnsPerIP() {
@@ -121,6 +135,7 @@ func (h *Hub) upgradeWithIdentity(w http.ResponseWriter, r *http.Request) (*webs
 
 	h.mu.Lock()
 	h.conns[conn] = clientIP
+	h.users[conn] = claims.Subject
 	h.mu.Unlock()
 
 	var releaseOnce sync.Once
@@ -128,11 +143,38 @@ func (h *Hub) upgradeWithIdentity(w http.ResponseWriter, r *http.Request) (*webs
 		releaseOnce.Do(func() {
 			h.mu.Lock()
 			delete(h.conns, conn)
+			delete(h.users, conn)
 			h.mu.Unlock()
 			releaseCount()
 		})
 	}
 	return conn, release, claims, nil
+}
+
+func (h *Hub) CloseUser(userID string) {
+	h.mu.Lock()
+	connections := []*websocket.Conn{}
+	for connection, subject := range h.users {
+		if subject == userID {
+			connections = append(connections, connection)
+		}
+	}
+	h.mu.Unlock()
+	for _, connection := range connections {
+		_ = connection.Close()
+	}
+}
+
+func (h *Hub) CloseAll() {
+	h.mu.Lock()
+	connections := []*websocket.Conn{}
+	for connection := range h.conns {
+		connections = append(connections, connection)
+	}
+	h.mu.Unlock()
+	for _, connection := range connections {
+		_ = connection.Close()
+	}
 }
 
 func (h *Hub) authenticateSession(r *http.Request, token string) (auth.Claims, bool) {
@@ -168,26 +210,37 @@ func sameOriginClient(r *http.Request) bool {
 	return err == nil && parsed.Scheme != "" && strings.EqualFold(parsed.Host, strings.TrimSpace(r.Host))
 }
 
-// UpgradeOps 升级运营观测流连接（operations-live-stream）：复用既有鉴权
-// 链升级，再过运营面放行——会话 claims 带 OperatorTraceRead，或 legacy
-// 通道（运营员静态令牌/开发档匿名，语义与 match WS 一致）。拒绝发生在
-// 升级成功之后：直接断开，不写 HTTP 错误（握手已完成）。
+// UpgradeOps authenticates through the console's operator channel and checks
+// TraceRead before upgrading. User-chat sessions never authenticate this route.
 func (h *Hub) UpgradeOps(w http.ResponseWriter, r *http.Request) (*websocket.Conn, func(), error) {
-	conn, release, claims, err := h.upgradeWithIdentity(w, r)
-	if err != nil {
-		return nil, func() {}, err
+	if !h.cfg.OriginAllowedForHost(r.Header.Get("Origin"), r.Host) {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return nil, func() {}, fmt.Errorf("origin not allowed")
 	}
-	token, _ := requestToken(r)
-	if !opsAuthorized(claims, token, h.cfg.OperatorTokenMatches) {
-		release()
-		conn.Close()
-		return nil, func() {}, errOpsForbidden
+	token, protocol := requestToken(r)
+	var claims auth.Claims
+	if h.operatorAuthenticator != nil {
+		operatorRequest := r.Clone(r.Context())
+		operatorRequest.Header.Set("Authorization", "Bearer "+token)
+		var authenticated bool
+		claims, authenticated = h.operatorAuthenticator(operatorRequest)
+		if !authenticated {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return nil, func() {}, fmt.Errorf("unauthorized")
+		}
+		if !claims.HasScope(auth.ScopeOperatorTraceRead) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return nil, func() {}, errOpsForbidden
+		}
+	} else if !h.allowLegacyConnection(r, token) || !opsAuthorized(claims, token, h.cfg.OperatorTokenMatches) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return nil, func() {}, fmt.Errorf("unauthorized")
 	}
-	return conn, release, nil
+	conn, release, _, err := h.upgradeAuthenticated(w, r, claims, protocol)
+	return conn, release, err
 }
 
-// errOpsForbidden 标记运营面放行拒绝；连接已在升级后关闭，调用方只需
-// 识别失败。
+// errOpsForbidden marks an authenticated identity without the required scope.
 var errOpsForbidden = &websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: "operator scope required"}
 
 // opsAuthorized 报告一组 claims/令牌组合是否可订阅运营观测流。空 claims

@@ -80,7 +80,7 @@ func (c *Client) SynthesizeStreamDetailed(ctx context.Context, text string, opts
 	}
 	if len(c.mockAudio) > 0 {
 		// mock 替身：回放注入的确定性音频，单分片、不降级，不发网络请求。
-		return onChunk(StreamChunk{Data: append([]byte(nil), c.mockAudio...), MimeType: "audio/mpeg"})
+		return onChunk(StreamChunk{Data: append([]byte(nil), c.mockAudio...), MimeType: mockMimeType(c.mockAudio)})
 	}
 	if strings.TrimSpace(c.apiKey) == "" {
 		return ErrNotConfigured

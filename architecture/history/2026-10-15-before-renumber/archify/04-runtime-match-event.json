@@ -1,0 +1,334 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "球球｜04 主动触发与调度",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": { "label": "客户端直发" },
+        "backend": { "label": "处理 / 准备" },
+        "database": { "label": "提醒 / 话题簿" },
+        "security": { "label": "输出资格" },
+        "messagebus": { "label": "事件 / 调度" }
+      }
+    },
+    "views": [
+      {
+        "id": "event-reaction",
+        "label": "赛事主线",
+        "focus": [
+          "public-event",
+          "event-eligibility",
+          "reaction-plan",
+          "proactive-queue",
+          "response-execution"
+        ],
+        "note": "公开赛事先下发客户端。门控看模式、白名单、引用与安静档；manual/quiet 标签改资格判定，仍进入规划。资格不通过也可更新状态。非空台词再调度，表现先直发；决策见 A1，事实见 10。"
+      },
+      {
+        "id": "observation-followup",
+        "label": "观察补答优先",
+        "focus": [
+          "observation-ready",
+          "followup-reply",
+          "proactive-queue",
+          "response-execution"
+        ],
+        "note": "待补观察就绪后使用可靠原文与固定表现，不再走 Director 或台词生成。本次事件已安排观察补答时，跳过它的常规赛事反应。重连也扫描可恢复补答。"
+      },
+      {
+        "id": "requested-reminder",
+        "label": "提醒与话题恢复",
+        "focus": [
+          "reminder-due",
+          "reminder-prepare",
+          "thread-opportunity",
+          "thread-prepare",
+          "proactive-queue"
+        ],
+        "note": "提醒由请求、订阅及复盘建簿产生，接入/30秒检查/恢复通知触发；话题在接入或终场扫描。两者专用准备，不经赛事 Gate。提醒按类别生成赛前或复盘文案，执行时复核；话题投递成功关闭。台账见 05。"
+      },
+      {
+        "id": "direct-presentation",
+        "label": "独立表现与微反应",
+        "focus": [
+          "event-eligibility",
+          "reaction-plan",
+          "direct-output"
+        ],
+        "note": "独立表现由赛事计划产出并先直发。微反应另走白名单，quiet 或用户说话时禁用，连接内至少隔10秒、每半场3次/全场6次；绕过规划、Gate 与 Scheduler，可带短 TTS。manual/quiet 标签不触发。"
+      },
+      {
+        "id": "queue-contract",
+        "label": "调度边界与其他入口",
+        "focus": [
+          "proactive-queue",
+          "response-execution"
+        ],
+        "note": "用户回合取消当前任务并优先执行；赛点、关键、普通只排待执行队列。key/有效期去重，TTL 启动前淘汰，播放回报或超时释放槽。初见入队后规划；赛程补答须查询仍有效。媒介与投递见 03、09。"
+      }
+    ]
+  },
+  "lanes": [
+    {
+      "id": "event",
+      "label": "赛事主线：资格 → 规划 → 主动队列"
+    },
+    {
+      "id": "observation",
+      "label": "用户观察补答与独立表现"
+    },
+    {
+      "id": "reminder",
+      "label": "提醒簿到点：显式请求、订阅与复盘条目"
+    },
+    {
+      "id": "thread",
+      "label": "未完话题恢复"
+    }
+  ],
+  "mainPath": [
+    "public-event",
+    "event-eligibility",
+    "reaction-plan",
+    "proactive-queue",
+    "response-execution"
+  ],
+  "nodes": [
+    {
+      "id": "public-event",
+      "lane": "event",
+      "col": 0,
+      "type": "messagebus",
+      "label": "公开赛事到连接",
+      "sublabel": "版本去重 · 先下发赛况",
+      "width": 160
+    },
+    {
+      "id": "event-eligibility",
+      "lane": "event",
+      "col": 1,
+      "type": "security",
+      "label": "赛事入口与输出资格",
+      "sublabel": "资格判定 · 微反应旁路",
+      "width": 160
+    },
+    {
+      "id": "reaction-plan",
+      "lane": "event",
+      "col": 2,
+      "type": "backend",
+      "label": "赛事回应规划",
+      "sublabel": "冷却与让路 · 决策下钻 A1",
+      "width": 160
+    },
+    {
+      "id": "proactive-queue",
+      "lane": "event",
+      "col": 4,
+      "type": "messagebus",
+      "label": "主动任务调度",
+      "sublabel": "key · 优先级 · TTL · 用户抢占",
+      "width": 160
+    },
+    {
+      "id": "response-execution",
+      "lane": "event",
+      "col": 5,
+      "type": "backend",
+      "label": "执行与统一投递",
+      "sublabel": "媒介见 03 · 投递状态见 09",
+      "width": 160
+    },
+    {
+      "id": "observation-ready",
+      "lane": "observation",
+      "col": 0,
+      "type": "backend",
+      "label": "观察补答就绪",
+      "sublabel": "事实变更 · 重连恢复",
+      "width": 160
+    },
+    {
+      "id": "followup-reply",
+      "lane": "observation",
+      "col": 2,
+      "type": "backend",
+      "label": "可靠原文补答",
+      "sublabel": "固定表现 · 跳过重新生成",
+      "width": 160
+    },
+    {
+      "id": "direct-output",
+      "lane": "observation",
+      "col": 3,
+      "type": "frontend",
+      "label": "表现与微反应直发",
+      "sublabel": "独立表现 · 限频微反应",
+      "width": 160
+    },
+    {
+      "id": "reminder-due",
+      "lane": "reminder",
+      "col": 0,
+      "type": "database",
+      "label": "提醒到点",
+      "sublabel": "身份接入 · 定时 · 恢复通知",
+      "width": 160
+    },
+    {
+      "id": "reminder-prepare",
+      "lane": "reminder",
+      "col": 2,
+      "type": "backend",
+      "label": "确定性提醒准备",
+      "sublabel": "执行复核 · 投递成功后登记",
+      "width": 160
+    },
+    {
+      "id": "thread-opportunity",
+      "lane": "thread",
+      "col": 0,
+      "type": "database",
+      "label": "话题恢复机会",
+      "sublabel": "重连 · 身份确认 · 比赛结束",
+      "width": 160
+    },
+    {
+      "id": "thread-prepare",
+      "lane": "thread",
+      "col": 2,
+      "type": "backend",
+      "label": "专用话题准备",
+      "sublabel": "事实/话题底稿 · 可选措辞",
+      "width": 160
+    }
+  ],
+  "edges": [
+    {
+      "id": "event-gate",
+      "from": "public-event",
+      "to": "event-eligibility",
+      "label": "无本次观察补答",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "gate-plan",
+      "from": "event-eligibility",
+      "to": "reaction-plan",
+      "label": "携带资格判定",
+      "variant": "security",
+      "role": "main"
+    },
+    {
+      "id": "plan-queue",
+      "from": "reaction-plan",
+      "to": "proactive-queue",
+      "label": "非空台词",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "queue-execute",
+      "from": "proactive-queue",
+      "to": "response-execution",
+      "label": "轮到且未过期",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "plan-presentation",
+      "from": "reaction-plan",
+      "to": "direct-output",
+      "label": "先直发表现",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "event-backchannel",
+      "from": "event-eligibility",
+      "to": "direct-output",
+      "label": "自动事件微反应",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "observation-prepare",
+      "from": "observation-ready",
+      "to": "followup-reply",
+      "label": "可靠原文",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "followup-queue",
+      "from": "followup-reply",
+      "to": "proactive-queue",
+      "label": "关键补答",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "reminder-prepare-edge",
+      "from": "reminder-due",
+      "to": "reminder-prepare",
+      "label": "到点且未过期",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "reminder-queue",
+      "from": "reminder-prepare",
+      "to": "proactive-queue",
+      "label": "普通任务",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "thread-prepare-edge",
+      "from": "thread-opportunity",
+      "to": "thread-prepare",
+      "label": "候选话题可恢复",
+      "variant": "default",
+      "role": "branch"
+    },
+    {
+      "id": "thread-queue",
+      "from": "thread-prepare",
+      "to": "proactive-queue",
+      "label": "普通任务",
+      "variant": "default",
+      "role": "branch"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "赛事先规划，再排台词",
+      "items": [
+        "独立表现可先发；无台词不入队",
+        "观察补答优先于同次常规反应"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "主动任务让路用户",
+      "items": [
+        "用户新回合抢占；主动优先级只排队",
+        "微反应绕过完整规划与调度"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "专用入口保留各自资格",
+      "items": [
+        "提醒、话题、初见、赛程补答各有准备逻辑",
+        "事实与记忆见 10／05；投递契约见 09"
+      ]
+    }
+  ]
+}

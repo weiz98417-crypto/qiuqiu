@@ -1,9 +1,9 @@
 package memory
 
 import (
-	"fmt"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -36,7 +36,7 @@ func TestPostgresPortraitOverlayTemporalIntegration(t *testing.T) {
 	}
 	defer records.Close()
 
-	userID := "pg-portrait-user-" + time.Now().UTC().Format("150405")
+	userID := fmt.Sprintf("pg-portrait-user-%d", time.Now().UnixNano())
 	cleanup := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -109,7 +109,7 @@ func TestPostgresPortraitOverlayTemporalIntegration(t *testing.T) {
 	}
 	current, _ = records.CurrentPortrait(ctx, userID)
 	// 当前视图含开放墓碑行（遮蔽合成重提取）：亚马尔新行 + 墓碑两行并存。
-	if len(current) != 2 || current[1].Content != "亚马尔" || !current[0].Deleted {
+	if len(current) != 2 || current[0].Content != "亚马尔" || !current[1].Deleted {
 		t.Fatalf("current after re-edit = %+v, want the fresh version plus the tombstone", current)
 	}
 	history, _ = records.PortraitHistory(ctx, userID)
@@ -147,9 +147,9 @@ func TestPostgresPortraitOverlayTemporalIntegration(t *testing.T) {
 	if _, err := records.ApplyPortraitOp(ctx, userID, OpDecision{Op: PortraitOpAdd}, PortraitClaim{Topic: "preferences", SubTopic: "user_stated", Content: "偷写"}); !errors.Is(err, privacy.ErrDataDeleted) {
 		t.Fatalf("ApplyPortraitOp under a completed tombstone = %v, want ErrDataDeleted", err)
 	}
-	history, _ = records.PortraitHistory(ctx, userID)
-	if errors.Is(err, privacy.ErrDataDeleted) || len(history) != 5 {
-		t.Fatalf("history must be untouched by refused writes, got %+v err=%v", history, err)
+	var count int
+	if err := records.pool.QueryRow(ctx, `SELECT count(*) FROM portrait_overlays WHERE user_id = $1`, userID).Scan(&count); err != nil || count != 5 {
+		t.Fatalf("history must be untouched by refused writes, got %d rows err=%v", count, err)
 	}
 
 	// 全账号隐私删除是唯一物理删例外：清掉墓碑走 DeleteUserOverlays，行真没了。
@@ -159,7 +159,6 @@ func TestPostgresPortraitOverlayTemporalIntegration(t *testing.T) {
 	if err := records.DeleteUserOverlays(ctx, userID); err != nil {
 		t.Fatalf("DeleteUserOverlays: %v", err)
 	}
-	var count int
 	if err := records.pool.QueryRow(ctx, `SELECT count(*) FROM portrait_overlays WHERE user_id = $1`, userID).Scan(&count); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("count rows: %v", err)
 	}

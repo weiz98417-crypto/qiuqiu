@@ -129,7 +129,11 @@ abstract final class AppTheme {
         style: FilledButton.styleFrom(
           minimumSize: const Size(48, 52),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+          textStyle: const TextStyle(
+            fontFamily: AppFonts.body,
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+          ),
         ),
       ),
       iconButtonTheme: IconButtonThemeData(

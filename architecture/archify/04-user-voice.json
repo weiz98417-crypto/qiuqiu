@@ -1,0 +1,278 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "球球｜04 用户语音时序",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1680,
+      840
+    ],
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "voice_client",
+      "type": "frontend",
+      "label": "Flutter 客户端"
+    },
+    {
+      "id": "voice_connection",
+      "type": "backend",
+      "label": "Go 语音连接"
+    },
+    {
+      "id": "window_asr",
+      "type": "external",
+      "label": "MiMo ASR"
+    },
+    {
+      "id": "text_eou",
+      "type": "backend",
+      "label": "EOU 旁车（选配）"
+    },
+    {
+      "id": "user_execution",
+      "type": "backend",
+      "label": "用户回合"
+    },
+    {
+      "id": "response_delivery",
+      "type": "backend",
+      "label": "回应交付"
+    },
+    {
+      "id": "whole_tts",
+      "type": "external",
+      "label": "TTS 供给"
+    }
+  ],
+  "segments": [
+    {
+      "from": 152,
+      "to": 432,
+      "label": "采集、抢话与结束咨询"
+    },
+    {
+      "from": 448,
+      "to": 624,
+      "label": "终稿、抢占与规划"
+    },
+    {
+      "from": 628,
+      "to": 780,
+      "label": "文字先发、整段合成与播放"
+    }
+  ],
+  "messages": [
+    {
+      "id": "pcm_chunks",
+      "from": "voice_client",
+      "to": "voice_connection",
+      "y": 166,
+      "label": "asr_start / asr_chunk：会话与分片",
+      "variant": "default",
+      "note": "开始监听先建转写会话；确认起音后传 PCM 分片"
+    },
+    {
+      "id": "speech_activity",
+      "from": "voice_client",
+      "to": "voice_connection",
+      "y": 194,
+      "label": "speaking；抢话时 interrupt",
+      "variant": "security"
+    },
+    {
+      "id": "early_interrupt",
+      "from": "voice_connection",
+      "to": "user_execution",
+      "y": 222,
+      "label": "取消当前调度与查询",
+      "variant": "security"
+    },
+    {
+      "id": "partial_window_request",
+      "from": "voice_connection",
+      "to": "window_asr",
+      "y": 250,
+      "label": "HTTP 窗口：1.5s，重叠 0.25s",
+      "variant": "default"
+    },
+    {
+      "id": "partial_window_response",
+      "from": "window_asr",
+      "to": "voice_connection",
+      "y": 278,
+      "label": "窗口文字",
+      "variant": "return"
+    },
+    {
+      "id": "partial_preview",
+      "from": "voice_connection",
+      "to": "voice_client",
+      "y": 306,
+      "label": "transcript_partial：文字预览",
+      "variant": "return"
+    },
+    {
+      "id": "native_turn_query",
+      "from": "voice_client",
+      "to": "voice_connection",
+      "y": 334,
+      "label": "Native 自由交谈：turn_query（partial）",
+      "variant": "dashed"
+    },
+    {
+      "id": "turn_http_request",
+      "from": "voice_connection",
+      "to": "text_eou",
+      "y": 362,
+      "label": "POST /turn：文本",
+      "variant": "dashed"
+    },
+    {
+      "id": "turn_verdict",
+      "from": "text_eou",
+      "to": "voice_connection",
+      "y": 390,
+      "label": "判定结果／调用失败",
+      "variant": "return"
+    },
+    {
+      "id": "turn_client_verdict",
+      "from": "voice_connection",
+      "to": "voice_client",
+      "y": 418,
+      "label": "turn_result；不可用回 null",
+      "variant": "return"
+    },
+    {
+      "id": "finish_transcription",
+      "from": "voice_client",
+      "to": "voice_connection",
+      "y": 446,
+      "label": "asr_finish：一句结束",
+      "variant": "emphasis"
+    },
+    {
+      "id": "final_asr_request",
+      "from": "voice_connection",
+      "to": "window_asr",
+      "y": 474,
+      "label": "完整 PCM 重转写",
+      "variant": "default",
+      "note": "asr_finish 取消在途 partial，转写完整录音"
+    },
+    {
+      "id": "final_asr_response",
+      "from": "window_asr",
+      "to": "voice_connection",
+      "y": 502,
+      "label": "最终文字",
+      "variant": "return"
+    },
+    {
+      "id": "final_client_preview",
+      "from": "voice_connection",
+      "to": "voice_client",
+      "y": 530,
+      "label": "transcript_final：更新文字",
+      "variant": "return"
+    },
+    {
+      "id": "final_submit_turn",
+      "from": "voice_connection",
+      "to": "user_execution",
+      "y": 558,
+      "label": "完成回调：提交用户回合",
+      "variant": "emphasis"
+    },
+    {
+      "id": "replacement_interrupt",
+      "from": "user_execution",
+      "to": "voice_client",
+      "y": 586,
+      "label": "取消旧 replyCtx；interrupt/listening",
+      "variant": "security"
+    },
+    {
+      "id": "plan_delivery",
+      "from": "user_execution",
+      "to": "response_delivery",
+      "y": 614,
+      "label": "SubmitUser 后规划；非空台词交付",
+      "variant": "emphasis"
+    },
+    {
+      "id": "text_presentation_first",
+      "from": "response_delivery",
+      "to": "voice_client",
+      "y": 642,
+      "label": "经 Go WS：qiuqiu_reply（文字与表现）",
+      "variant": "emphasis"
+    },
+    {
+      "id": "whole_synthesis",
+      "from": "response_delivery",
+      "to": "whole_tts",
+      "y": 670,
+      "label": "台词与表演指令 → 整段合成",
+      "variant": "default"
+    },
+    {
+      "id": "whole_audio_result",
+      "from": "whole_tts",
+      "to": "response_delivery",
+      "y": 698,
+      "label": "整段音频／失败保留文字",
+      "variant": "return"
+    },
+    {
+      "id": "paired_audio_downlink",
+      "from": "response_delivery",
+      "to": "voice_client",
+      "y": 726,
+      "label": "经 Go WS：voice_audio + 二进制",
+      "variant": "emphasis",
+      "note": "客户端播放并同步 Live2D 口型"
+    },
+    {
+      "id": "client_receipts",
+      "from": "voice_client",
+      "to": "voice_connection",
+      "y": 754,
+      "label": "显示与播放回报 · 08",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "violet",
+      "title": "采集与结束判定",
+      "items": [
+        "自由交谈：Native 有 partial 时，静默 600ms 咨询约 396MB LiveKit EOU；Web 静默 1400ms",
+        "EOU true 收口／false 否决／null 降级；按住说话直接传 PCM，松开收口",
+        "PCM_s16le · 16kHz · 单声道；8MB 模型待迁移（11）"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "抢占与失败回退",
+      "items": [
+        "自由交谈抢话先过回声门，停播放、取消调度；终稿再替换旧 replyCtx",
+        "final 按会话开始序提交；partial 仅预览与咨询，EOU 旧文本结果作废",
+        "终稿失败／流式不可用时，用同 signalId 回退整段；断线缓存待重连"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "文字、音频与回报",
+      "items": [
+        "文字表现先发，再整段 TTS；不可用保留文字，取消阻止后续交付",
+        "voice_audio 与二进制配对；实际播放同步 Live2D 口型",
+        "显示与播放回报各按发生时机发送（08）；气氛、语音情绪走旁路"
+      ]
+    }
+  ]
+}

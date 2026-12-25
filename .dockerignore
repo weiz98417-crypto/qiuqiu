@@ -5,6 +5,8 @@
 .codex
 .claude
 node_modules
+console/node_modules
+console/dist
 artifacts
 test-results
 playwright-report

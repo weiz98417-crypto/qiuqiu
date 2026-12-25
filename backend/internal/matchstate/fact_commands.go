@@ -7,14 +7,16 @@ import (
 )
 
 type FactCommandResult struct {
-	Events     []MatchEvent
-	Changed    MatchEvent
-	Retracted  []MatchEvent
-	Integrity  *MatchIntegrity
-	Projection FactLedgerProjection
+	MatchFactVersion int64
+	Events           []MatchEvent
+	Changed          MatchEvent
+	Retracted        []MatchEvent
+	Integrity        *MatchIntegrity
+	Projection       FactLedgerProjection
 }
 
 type FactConflictCommandResult struct {
+	MatchFactVersion  int64
 	AppliedAt         string
 	Events            []MatchEvent
 	Conflict          FactConflict
@@ -45,6 +47,7 @@ func (FactLedgerEngine) ResolveConflict(input FactLedgerProjectInput, conflict F
 	revoke := factIDSet(transition.RevokeFactIDs)
 	release := factIDSet(transition.ReleaseFactIDs)
 	result := FactConflictCommandResult{
+		MatchFactVersion:  nextFactMutationSequence(input),
 		AppliedAt:         timestamp,
 		Events:            events,
 		ReconciledFactIDs: append([]string(nil), transition.ReconcileFactIDs...),
@@ -78,6 +81,9 @@ func (FactLedgerEngine) ResolveConflict(input FactLedgerProjectInput, conflict F
 		}
 		if !changed {
 			continue
+		}
+		if err := validateLegacyFactMutation(*event); err != nil {
+			return FactConflictCommandResult{}, err
 		}
 		event.FactRevision++
 		event.UpdatedAt = timestamp
@@ -124,6 +130,9 @@ func (FactLedgerEngine) Correct(input FactLedgerProjectInput, eventID string, re
 	if found < 0 {
 		return FactCommandResult{}, ErrNotFound
 	}
+	if err := validateLegacyFactMutation(events[found]); err != nil {
+		return FactCommandResult{}, err
+	}
 	replacement.MatchID = matchID
 	replacement.RevisionOf = eventID
 	requestedStatus := replacement.FactStatus
@@ -151,6 +160,9 @@ func (FactLedgerEngine) Correct(input FactLedgerProjectInput, eventID string, re
 	events[found].Status = "corrected"
 	events[found].UpdatedAt = timestamp
 	replacement.ID = strings.TrimSpace(replacementID)
+	if recordedSequence < nextFactMutationSequence(input) {
+		recordedSequence = nextFactMutationSequence(input)
+	}
 	replacement.RecordedSequence = recordedSequence
 	if replacement.FactID == "" {
 		replacement.FactID = events[found].FactID
@@ -173,6 +185,9 @@ func (FactLedgerEngine) Confirm(input FactLedgerProjectInput, factID, operatorID
 	found := activeFactIndex(events, factID)
 	if found < 0 {
 		return FactCommandResult{}, ErrNotFound
+	}
+	if err := validateLegacyFactMutation(events[found]); err != nil {
+		return FactCommandResult{}, err
 	}
 	if events[found].FactStatus != FactStatusProvisional {
 		return FactCommandResult{}, fmt.Errorf("%w: fact is not provisional", ErrInvalid)
@@ -210,6 +225,9 @@ func (FactLedgerEngine) Transition(input FactLedgerProjectInput, factID, operato
 	if found < 0 {
 		return FactCommandResult{}, ErrNotFound
 	}
+	if err := validateLegacyFactMutation(events[found]); err != nil {
+		return FactCommandResult{}, err
+	}
 	if err := validateFactTransition(events[found].FactStatus, status); err != nil {
 		return FactCommandResult{}, err
 	}
@@ -227,6 +245,9 @@ func (FactLedgerEngine) Transition(input FactLedgerProjectInput, factID, operato
 	var retracted []MatchEvent
 	if status == FactStatusReconciled {
 		for index := range reconciliationConflictIndices(events, found) {
+			if err := validateLegacyFactMutation(events[index]); err != nil {
+				return FactCommandResult{}, err
+			}
 			events[index].FactStatus = FactStatusRevoked
 			events[index].Confirmed = false
 			events[index].ConfirmedBy = operatorID
@@ -245,6 +266,7 @@ func (FactLedgerEngine) Transition(input FactLedgerProjectInput, factID, operato
 }
 
 func projectFactCommand(input FactLedgerProjectInput, events []MatchEvent, changed MatchEvent, retracted []MatchEvent, integrity *MatchIntegrity) (FactCommandResult, error) {
+	version := nextFactMutationSequence(input)
 	input.Events = events
 	if integrity != nil {
 		input.Config.Integrity = *integrity
@@ -253,7 +275,10 @@ func projectFactCommand(input FactLedgerProjectInput, events []MatchEvent, chang
 	if err != nil {
 		return FactCommandResult{}, err
 	}
-	return FactCommandResult{Events: events, Changed: changed, Retracted: retracted, Integrity: integrity, Projection: projection}, nil
+	if changed.RecordedSequence > version {
+		version = changed.RecordedSequence
+	}
+	return FactCommandResult{MatchFactVersion: version, Events: events, Changed: changed, Retracted: retracted, Integrity: integrity, Projection: projection}, nil
 }
 
 func activeFactIndex(events []MatchEvent, factID string) int {

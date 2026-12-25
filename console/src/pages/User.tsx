@@ -19,9 +19,9 @@ export default function UserPage() {
   const { isDirector } = useOperator();
   const [actingThreadId, setActingThreadId] = useState<string | null>(null);
 
-  const portrait = useAsync(() => consoleApi.portrait(userId), [userId]);
-  const threads = useAsync(() => consoleApi.threads({ userId }), [userId]);
-  const history = useAsync(() => consoleApi.interaction(matchId, userId), [matchId, userId]);
+  const portrait = useAsync((signal) => consoleApi.portrait(userId, signal), [userId]);
+  const threads = useAsync((signal) => consoleApi.threads({ userId }, signal), [userId]);
+  const history = useAsync((signal) => consoleApi.interaction(matchId, userId, signal), [matchId, userId]);
 
   const patchThread = useCallback(
     (threadId: string, action: 'address' | 'expire') =>
