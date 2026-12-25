@@ -42,6 +42,7 @@ import (
 	"qiuqiu/internal/relationship"
 	"qiuqiu/internal/router"
 	"qiuqiu/internal/runtimehealth"
+	"qiuqiu/internal/speech"
 	"qiuqiu/internal/structured"
 	"qiuqiu/internal/tts"
 	"qiuqiu/internal/ttssupply"
@@ -405,6 +406,10 @@ func main() {
 	// 留空即 model 插槽降级（turn_query 回 isComplete:null，客户端下探静默
 	// 档）；sidecar 不可达时同样按 null 兜底，主链路无感。
 	turnSidecar := newTurnSidecarClient(cfg.TurnSidecarURL, cfg.TurnSidecarTimeout())
+	if cfg.TurnSidecarURL == "" && cfg.MiMoAPIKey != "" {
+		fastLLM := llm.NewClient(cfg.MiMoBaseURL, cfg.MiMoAPIKey, cfg.MiMoFastModel)
+		turnSidecar.WithSemanticEndpointer(speech.NewSemanticEndpointer(fastLLM))
+	}
 	// 用户语音情绪旁路（user-voice-affect 波1）：QIUQIU_USER_AFFECT_URL 留空
 	// 即旁路整体停用；结论只落语音 trace 观测，永不进比赛事实账本。
 	var userAffectSidecar *useraffect.Client
@@ -920,6 +925,13 @@ func configuredSpeechRecognizer(cfg *config.Config) *asr.Client {
 func configuredSpeechSynthesizer(cfg *config.Config) speechSynthesizer {
 	if cfg == nil {
 		return nil
+	}
+	if cfg.BreezeAPIKey != "" {
+		return tts.NewBreezeClient(cfg.BreezeAPIKey).
+			WithBaseURL(cfg.BreezeBaseURL).
+			WithModel(cfg.BreezeTTSModel).
+			WithVoice(cfg.BreezeTTSVoice).
+			WithGain(cfg.BreezeTTSGain)
 	}
 	if cfg.MiMoAPIKey != "" {
 		return tts.NewClient(cfg.MiMoAPIKey).WithBaseURL(cfg.MiMoBaseURL).WithModel("mimo-v2.5-tts").WithVoice(cfg.MiMoVoice)

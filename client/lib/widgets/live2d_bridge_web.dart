@@ -73,6 +73,18 @@ void sendLive2dAudio(String dataUrl) {
   _postToLive2dFrame(payload);
 }
 
+/// Hands sentence text, BreezeBlue word timestamps, and optional 24kHz PCM16
+/// chunks to the Live2D iframe for precision Chinese text-driven lip sync.
+void sendLive2dWords(String text, List<Map<String, dynamic>> wordTimestamps, {String? pcmBase64}) {
+  final payload = jsonEncode({
+    'type': 'qiuqiu-live2d-words',
+    'text': text,
+    'wordTimestamps': wordTimestamps,
+    if (pcmBase64 != null && pcmBase64.isNotEmpty) 'pcmBase64': pcmBase64,
+  });
+  _postToLive2dFrame(payload);
+}
+
 /// Starts/stops lip-sync analysis in the Live2D iframe.
 void sendLive2dLipSyncCommand(String command) {
   final payload = jsonEncode({

@@ -111,6 +111,25 @@ class _MatchCatalogScreenState extends State<MatchCatalogScreen> {
                     child: Column(
                       children: [
                         _catalogHeader(),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: MetalButton(
+                              label: '找球球聊球',
+                              onPressed: () => _selectMatch(
+                                const MatchCatalogItem(
+                                  matchId: 'lounge',
+                                  homeTeam: '找球球聊球',
+                                  awayTeam: '日常客厅',
+                                  competition: '日常模式',
+                                  liveLabel: '在线',
+                                  status: 'live',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                         Expanded(
                             child: FutureBuilder<List<MatchCatalogItem>>(
                           future: _matches,

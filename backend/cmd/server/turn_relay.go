@@ -23,6 +23,7 @@ import (
 
 	"qiuqiu/internal/companion"
 	"qiuqiu/internal/resilience"
+	"qiuqiu/internal/speech"
 )
 
 // defaultTurnSidecarTimeout 是 sidecar 调用的默认预算：提前问的窗口是
@@ -44,6 +45,16 @@ type turnSidecarClient struct {
 	baseURL    string
 	httpClient *http.Client
 	breaker    *resilience.CircuitBreaker
+	semantic   *speech.SemanticEndpointer
+}
+
+// WithSemanticEndpointer 挂载内置语义判停（规则快判 + mimo-v2.6-flash），
+// 当未配置独立 ONNX sidecar 端点时接管 turn_query。
+func (c *turnSidecarClient) WithSemanticEndpointer(ep *speech.SemanticEndpointer) *turnSidecarClient {
+	if c != nil {
+		c.semantic = ep
+	}
+	return c
 }
 
 // newTurnSidecarClient 构造指向 sidecar 的客户端；baseURL 为空表示 model
@@ -59,9 +70,9 @@ func newTurnSidecarClient(baseURL string, timeout time.Duration) *turnSidecarCli
 	}
 }
 
-// Enabled 报告 model 插槽是否配置了 sidecar 端点。
+// Enabled 报告 model 插槽是否配置了 sidecar 端点或内置语义判停器。
 func (c *turnSidecarClient) Enabled() bool {
-	return c != nil && c.baseURL != ""
+	return c != nil && (c.baseURL != "" || c.semantic != nil)
 }
 
 // turnPrediction 是 sidecar 的判定结论：probability 透传给客户端作观测。
@@ -74,6 +85,10 @@ type turnPrediction struct {
 func (c *turnSidecarClient) Predict(ctx context.Context, text string) (turnPrediction, error) {
 	if !c.Enabled() {
 		return turnPrediction{}, ErrTurnSidecarNotConfigured
+	}
+	if c.baseURL == "" && c.semantic != nil {
+		d := c.semantic.Predict(ctx, text)
+		return turnPrediction{Probability: d.Probability, IsComplete: d.IsComplete}, nil
 	}
 	now := time.Now().UTC()
 	if err := c.breaker.Allow(now); err != nil {

@@ -38,6 +38,15 @@ var errStreamIdleTimeout = errors.New("tts stream idle timeout")
 // 解不开）的统一标记。
 var errStreamBroken = errors.New("tts stream ended unexpectedly")
 
+// WordTiming 承载 BreezeBlue /stream/with-timestamps 返回的词级时间戳（秒），
+// 透传给前端 lipsync-text.js 实现中文精准口型对齐。
+type WordTiming struct {
+	Index int     `json:"index"`
+	Word  string  `json:"word"`
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
 // StreamChunk 是流式合成回调收到的一个音频分片。
 type StreamChunk struct {
 	// Data 是音频字节：流式分片为裸 pcm16（MimeTypeStreamPCM）；回退分片
@@ -46,6 +55,8 @@ type StreamChunk struct {
 	// MimeType 标识本分片格式："audio/pcm;rate=24000"（流式）或整段
 	// Synthesize 的返回（"audio/wav"）。
 	MimeType string
+	// WordTimestamps 携带本分片附带的词级时间戳（BreezeBlue 流式时非空）。
+	WordTimestamps []WordTiming `json:"wordTimestamps,omitempty"`
 	// Degraded 为 true 表示流式失败、本分片是回退整段合成的全量音频：
 	// 回调方必须用本分片**替换**此前为本流缓冲的所有分片（此前分片只是
 	// 残缺前缀，拼接会重复内容），如此调用方才真正「无感」。
