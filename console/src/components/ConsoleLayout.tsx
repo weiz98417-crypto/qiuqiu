@@ -15,6 +15,8 @@ const NAV_ITEMS = [
   { key: '/console/citations', label: '引用审计' },
   // 知识策展台（knowledge-curation-console）：条目 DB 化后的运营编辑面。
   { key: '/console/knowledge', label: '知识条目' },
+  { key: '/console/encyclopedia', label: '足球百科' },
+  { key: '/console/evals', label: '评测看板' },
   // 实时运营面之观测流（operations-live-stream）：/ws/ops 只读旁路。
   { key: '/console/live', label: '直播监听' },
   // 指标观测面（operations-metrics-stack）：内嵌 Grafana 运营面板。

@@ -19,6 +19,8 @@ import CitationAudit from './pages/CitationAudit';
 import DirectorLive from './pages/DirectorLive';
 import LiveMonitor from './pages/LiveMonitor';
 import Knowledge from './pages/Knowledge';
+import Encyclopedia from './pages/Encyclopedia';
+import Evals from './pages/Evals';
 import Observation from './pages/Observation';
 import Recovery from './pages/Recovery';
 
@@ -63,6 +65,8 @@ export default function App() {
               <Route path="/console/operators" element={<Operators />} />
               <Route path="/console/citations" element={<CitationAudit />} />
               <Route path="/console/knowledge" element={<Knowledge />} />
+              <Route path="/console/encyclopedia" element={<Encyclopedia />} />
+              <Route path="/console/evals" element={<Evals />} />
               <Route path="/console/live" element={<LiveMonitor />} />
               <Route path="/console/observation" element={<Observation />} />
               <Route path="/console/recovery" element={<Recovery />} />

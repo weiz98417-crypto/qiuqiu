@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"qiuqiu/internal/datasource"
 	"qiuqiu/internal/deliverykey"
 	"qiuqiu/internal/interaction"
 	"qiuqiu/internal/knowledge"
@@ -38,6 +39,10 @@ type Agent struct {
 	characterSettings          *relationship.CharacterSettings
 	subscriptions              proactive.SubscriptionStore
 	knowledge                  *knowledge.Library
+	encyclopedia               EncyclopediaSearcher
+	encyclopediaSynth          *EncyclopediaSynthesizer
+	liveQuerier                *datasource.LiveFootballQuerier
+	webSearch                  WebSearchProvider
 	triggerStates              *knowledgeTriggerStates
 	lifecycleStates            *knowledgeLifecycleStates
 	comfortSent                *goalComfortOnce

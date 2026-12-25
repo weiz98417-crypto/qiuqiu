@@ -51,6 +51,11 @@ const (
 	// 知识域命中（openspec/changes/knowledge-rag，ADR-0017）。
 	ReasonKnowledgeAnswered = "knowledge_answered"
 
+	// 足球百科 RAG、跨场实时数据与联网兜底命中（2026-12-25 融合方案阶段 1）。
+	ReasonEncyclopediaAnswered = "encyclopedia_answered"
+	ReasonEncyclopediaLiveData = "encyclopedia_live_data"
+	ReasonWebSearchAnswered    = "web_search_answered"
+
 	// 订阅簿落账（openspec/changes/season-subscription）。
 	ReasonSubscriptionScheduled  = "subscription_scheduled"
 	ReasonSubscriptionCancelled  = "subscription_cancelled"

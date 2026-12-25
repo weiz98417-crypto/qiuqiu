@@ -27,6 +27,7 @@ import (
 	"qiuqiu/internal/deliverykey"
 	"qiuqiu/internal/directordraft"
 	"qiuqiu/internal/embedding"
+	"qiuqiu/internal/encyclopedia"
 	"qiuqiu/internal/interaction"
 	"qiuqiu/internal/journal"
 	"qiuqiu/internal/knowledge"
@@ -450,6 +451,34 @@ func main() {
 		library.SetCosThreshold(cfg.KnowledgeCosThreshold)
 		knowledgeLibrary, knowledgeStore = library, store
 	}
+	// 足球百科 RAG 层（2026-12-25 阶段 1）：676 篇足球百科 + 229 实体 + 72h RSS。
+	var encyclopediaStore *encyclopedia.Store
+	var rssFetcher *encyclopedia.RSSFetcher
+	if cfg.DatabaseURL != "" {
+		var reranker encyclopedia.Reranker
+		if cfg.RerankerAPIKey != "" {
+			reranker = encyclopedia.NewSiliconFlowReranker(cfg.RerankerBaseURL, cfg.RerankerModel, cfg.RerankerAPIKey)
+		}
+		encStore, err := encyclopedia.OpenStore(context.Background(), cfg.DatabaseURL, encyclopedia.StoreOptions{
+			Embedder:        knowledgeEmbedder,
+			Reranker:        reranker,
+			RerankThreshold: cfg.RerankerThreshold,
+			EmbedModel:      cfg.EmbeddingModel,
+		})
+		if err != nil {
+			log.Printf("encyclopedia store unavailable (degraded): %v", err)
+		} else {
+			defer encStore.Close()
+			encyclopediaStore = encStore
+			var fastSummarizer encyclopedia.TextSummarizer
+			if cfg.MiMoAPIKey != "" {
+				fastSummarizer = newsFlashSummarizer{client: llm.NewClient(cfg.MiMoBaseURL, cfg.MiMoAPIKey, cfg.MiMoFastModel)}
+			}
+			rssFetcher = encyclopedia.NewRSSFetcher(encStore, fastSummarizer)
+		}
+	}
+	liveQuerier := datasource.NewLiveFootballQuerier(cfg.FootballDataToken, cfg.TheSportsDBKey)
+	webSearchClient := llm.NewWebSearchClient(cfg.MiMoBaseURL, cfg.MiMoAPIKey, cfg.MiMoFastModel, cfg.WebSearchEnabled)
 	// 订阅簿（openspec/changes/season-subscription）：有库走 Postgres
 	//（migration 047），无库走内存实现。
 	var subscriptionStore proactive.SubscriptionStore = proactive.NewMemorySubscriptionStore()
@@ -645,6 +674,11 @@ func main() {
 	if llmClient != nil {
 		companionAgent.WithRealizer(companion.NewLLMReplyRealizer(llmClient), cfg.CompanionRealizerTimeout())
 	}
+	if encyclopediaStore != nil {
+		companionAgent.WithEncyclopedia(encyclopediaStore, companion.NewEncyclopediaSynthesizer(llmClient))
+	}
+	companionAgent.WithLiveFootballQuerier(liveQuerier)
+	companionAgent.WithWebSearch(webSearchClient)
 	// ADR-0009 intent router: keyword-miss turns route through mimo-v2.5 when
 	// a key is configured; unset (CI/evals) keeps the legacy behaviour.
 	companionAgent.WithRouter(router.NewClient(router.Config{
@@ -772,6 +806,12 @@ func main() {
 	})
 	mux.Handle("/api/console/knowledge", knowledgeAPIHandler)
 	mux.Handle("/api/console/knowledge/", knowledgeAPIHandler)
+	encyclopediaAPIHandler := handleEncyclopediaAPI(encyclopediaAPI{
+		cfg: cfg, authz: authz, store: encyclopediaStore,
+		embedder: knowledgeEmbedder, rssFetcher: rssFetcher, webSearch: webSearchClient,
+	})
+	mux.Handle("/api/console/encyclopedia/", encyclopediaAPIHandler)
+	mux.Handle("/api/console/evals/", encyclopediaAPIHandler)
 	// Grafana 同源反代（operations-metrics-stack）：QIUQIU_GRAFANA_URL 配
 	// 置时 /grafana/* → Grafana，console 观测页 iframe 走同源（可注 CSS
 	// 隐藏 controls chrome）。
