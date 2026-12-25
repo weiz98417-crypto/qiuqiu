@@ -22,12 +22,24 @@ services:
       - QIUQIU_BOOTSTRAP_OPERATOR=${QIUQIU_BOOTSTRAP_OPERATOR:-}
       - KNOWLEDGE_DIR=/app/backend/knowledge
       - QIUQIU_DELETION_REGISTRY_DIR=/app/deletion-registry
-      - EMBEDDING_BASE_URL=${EMBEDDING_BASE_URL:-}
-      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-bge-m3}
+      - EMBEDDING_BASE_URL=${EMBEDDING_BASE_URL:-https://api.siliconflow.cn/v1}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-Qwen/Qwen3-Embedding-0.6B}
+      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
+      - SILICONFLOW_API_KEY=${SILICONFLOW_API_KEY:-}
+      - SILICONFLOW_BASE_URL=${SILICONFLOW_BASE_URL:-https://api.siliconflow.cn/v1}
+      - RERANKER_MODEL=${RERANKER_MODEL:-Qwen/Qwen3-Reranker-0.6B}
       - REDIS_ADDR=redis:6379
       - MIMO_API_KEY=${MIMO_API_KEY:?MIMO_API_KEY is required}
       - MIMO_BASE_URL=${MIMO_BASE_URL:-https://api.xiaomimimo.com/v1}
-      - MIMO_MODEL=${MIMO_MODEL:-mimo-v2.5-pro}
+      - MIMO_MODEL=${MIMO_MODEL:-mimo-v2.6-pro-ultraspeed}
+      - MIMO_FAST_MODEL=${MIMO_FAST_MODEL:-mimo-v2.6-flash}
+      - BREEZE_API_KEY=${BREEZE_API_KEY:-}
+      - BREEZE_BASE_URL=${BREEZE_BASE_URL:-https://api.breeze.blue}
+      - BREEZE_TTS_MODEL=${BREEZE_TTS_MODEL:-breeze-tts-2}
+      - BREEZE_TTS_VOICE=${BREEZE_TTS_VOICE:-voc_d7fhsuhdaptx}
+      - FOOTBALL_DATA_TOKEN=${FOOTBALL_DATA_TOKEN:-}
+      - THESPORTSDB_KEY=${THESPORTSDB_KEY:-123}
+      - WEB_SEARCH_ENABLED=${WEB_SEARCH_ENABLED:-true}
       - MIMO_VOICE=${MIMO_VOICE:-冰糖}
       - QIUQIU_TTS_LOCAL_URL=${QIUQIU_TTS_LOCAL_URL:-}
       - QIUQIU_TTS_LOCAL_MODEL=${QIUQIU_TTS_LOCAL_MODEL:-}
@@ -112,7 +124,7 @@ services:
       - QIUQIU_PRIVACY_DRAIN_TIMEOUT=${MEMOBASE_PRIVACY_DRAIN_TIMEOUT_SECONDS:-75}
       - MEMOBASE_LLM_API_KEY=${MIMO_API_KEY:?MIMO_API_KEY is required}
       - MEMOBASE_LLM_BASE_URL=${MIMO_BASE_URL:-https://api.xiaomimimo.com/v1}
-      - MEMOBASE_BEST_LLM_MODEL=${MIMO_MODEL:-mimo-v2.5-pro}
+      - MEMOBASE_BEST_LLM_MODEL=${MEMOBASE_BEST_LLM_MODEL:-mimo-v2.6-flash}
       # 语义记忆开关（openspec/changes/memory-into-turns 独立任务 A）：
       # 本地 Ollama 跑 bge-m3（用户裁决：本地模型、无 key、无外部依赖）。
       # 宿主机起 ollama serve（OLLAMA_MODELS=D:\ollama\models），容器经

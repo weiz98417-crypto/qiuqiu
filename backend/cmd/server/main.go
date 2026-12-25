@@ -430,7 +430,11 @@ func main() {
 	// 语义记忆嵌入端点（第二波）：留空 = 停用向量路与知识向量检索。
 	var knowledgeEmbedder knowledge.Embedder
 	if cfg.EmbeddingBaseURL != "" {
-		knowledgeEmbedder = embedding.NewClient(cfg.EmbeddingBaseURL, cfg.EmbeddingModel, "ollama")
+		embKey := cfg.EmbeddingAPIKey
+		if embKey == "" {
+			embKey = "ollama"
+		}
+		knowledgeEmbedder = embedding.NewClient(cfg.EmbeddingBaseURL, cfg.EmbeddingModel, embKey)
 	}
 	// 知识库装配（ADR-0017 修订，knowledge-curation-console）：有库走 DB
 	// 存储（repo YAML 降级幂等 seed，运行时读 DB），无库维持 YAML 直读。

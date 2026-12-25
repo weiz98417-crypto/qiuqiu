@@ -26,7 +26,7 @@ type Client struct {
 
 func NewClient(baseURL, apiKey, model string) *Client {
 	if model == "" {
-		model = "mimo-v2.5-pro"
+		model = "mimo-v2.6-pro-ultraspeed"
 	}
 	return &Client{
 		baseURL: baseURL,

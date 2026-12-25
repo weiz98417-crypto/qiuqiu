@@ -29,7 +29,27 @@ type Config struct {
 	MiMoAPIKey        string
 	MiMoBaseURL       string
 	MiMoModel         string
+	MiMoFastModel     string
 	MiMoVoice         string
+	// BreezeBlue 流式 TTS（小知音色 voc_d7fhsuhdaptx，2026-12-25 现役栈）
+	BreezeAPIKey     string
+	BreezeBaseURL    string
+	BreezeTTSModel   string
+	BreezeTTSVoice   string
+	BreezeTTSGain    float64
+	// 足球百科 RAG 嵌入与精排（默认 SiliconFlow Qwen3-0.6B，1024 维；兼容 Ollama）
+	SiliconFlowAPIKey     string
+	SiliconFlowBaseURL    string
+	EmbeddingAPIKey       string
+	RerankerBaseURL       string
+	RerankerModel         string
+	RerankerAPIKey        string
+	RerankerThreshold     float64
+	// 跨场次免费实时足球数据源（football-data.org + TheSportsDB）
+	FootballDataToken string
+	TheSportsDBKey    string
+	// MiMo 原生联网搜索热开关（日常/赛前/赛后按需，赛中禁用防剧透）
+	WebSearchEnabled bool
 	// 本地 TTS 腿（tts-supply-switch）：端点留空即本地腿整体不存在
 	// （健康探测/三态本地选项随之消失，云 API 现役）。端点形态=OpenAI
 	// 兼容 /v1/audio/speech（自托管 Fun-CosyVoice3，见 docs/deploy/local-tts.md）。
@@ -129,13 +149,29 @@ func Load() *Config {
 		RedisAddr:                  getEnv("REDIS_ADDR", "localhost:6379"),
 		MiMoAPIKey:                 getEnv("MIMO_API_KEY", ""),
 		MiMoBaseURL:                getEnv("MIMO_BASE_URL", "https://api.xiaomimimo.com/v1"),
-		MiMoModel:                  getEnv("MIMO_MODEL", "mimo-v2.5-pro"),
+		MiMoModel:                  getEnv("MIMO_MODEL", "mimo-v2.6-pro-ultraspeed"),
+		MiMoFastModel:              getEnv("MIMO_FAST_MODEL", "mimo-v2.6-flash"),
+		BreezeAPIKey:               strings.TrimSpace(os.Getenv("BREEZE_API_KEY")),
+		BreezeBaseURL:              getEnv("BREEZE_BASE_URL", "https://api.breeze.blue"),
+		BreezeTTSModel:             getEnv("BREEZE_TTS_MODEL", "breeze-tts-2"),
+		BreezeTTSVoice:             getEnv("BREEZE_TTS_VOICE", "voc_d7fhsuhdaptx"),
+		BreezeTTSGain:              getEnvFloat("BREEZE_TTS_GAIN", 2.5),
+		SiliconFlowAPIKey:          strings.TrimSpace(os.Getenv("SILICONFLOW_API_KEY")),
+		SiliconFlowBaseURL:         getEnv("SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1"),
 		TTSLocalURL:                strings.TrimSpace(getEnv("QIUQIU_TTS_LOCAL_URL", "")),
 		TTSLocalModel:              strings.TrimSpace(getEnv("QIUQIU_TTS_LOCAL_MODEL", "")),
 		TTSLocalVoice:              strings.TrimSpace(getEnv("QIUQIU_TTS_LOCAL_VOICE", "")),
 		TTSLocalProbeSeconds:       getEnvInt("QIUQIU_TTS_LOCAL_PROBE_SECONDS", 30),
-		EmbeddingBaseURL:           strings.TrimSpace(getEnv("EMBEDDING_BASE_URL", "")),
-		EmbeddingModel:             getEnv("EMBEDDING_MODEL", "bge-m3"),
+		EmbeddingBaseURL:           strings.TrimSpace(getEnv("EMBEDDING_BASE_URL", getEnv("SILICONFLOW_BASE_URL", ""))),
+		EmbeddingModel:             getEnv("EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-0.6B"),
+		EmbeddingAPIKey:            strings.TrimSpace(getEnv("EMBEDDING_API_KEY", os.Getenv("SILICONFLOW_API_KEY"))),
+		RerankerBaseURL:            strings.TrimSpace(getEnv("RERANKER_BASE_URL", getEnv("SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1"))),
+		RerankerModel:              getEnv("RERANKER_MODEL", "Qwen/Qwen3-Reranker-0.6B"),
+		RerankerAPIKey:             strings.TrimSpace(getEnv("RERANKER_API_KEY", os.Getenv("SILICONFLOW_API_KEY"))),
+		RerankerThreshold:          getEnvFloat("RERANKER_THRESHOLD", 0.2),
+		FootballDataToken:          strings.TrimSpace(os.Getenv("FOOTBALL_DATA_TOKEN")),
+		TheSportsDBKey:             getEnv("THESPORTSDB_KEY", "123"),
+		WebSearchEnabled:           getEnvBool("WEB_SEARCH_ENABLED", true),
 		RecallDecayDays:            getEnvInt("RECALL_DECAY_DAYS", 14),
 		KnowledgeDir:               strings.TrimSpace(getEnv("KNOWLEDGE_DIR", "")),
 		DeletionRegistryDir:        strings.TrimSpace(getEnv("QIUQIU_DELETION_REGISTRY_DIR", "")),
