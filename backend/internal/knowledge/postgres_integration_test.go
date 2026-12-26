@@ -6,8 +6,16 @@ package knowledge
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qiuqiu/internal/matchstate"
 )
@@ -16,18 +24,65 @@ func openTestPostgresStore(t *testing.T) *PostgresStore {
 	t.Helper()
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
+		if os.Getenv("QIUQIU_REQUIRE_POSTGRES") == "1" {
+			t.Fatal("DATABASE_URL is required for PostgreSQL release validation")
+		}
 		t.Skip("DATABASE_URL not set")
 	}
+	databaseURL = isolatedKnowledgeDatabase(t, databaseURL)
 	ctx := context.Background()
-	if _, err := matchstate.OpenPostgresStore(ctx, databaseURL, "../../migrations"); err != nil {
+	migrationsDir := t.TempDir()
+	for _, name := range []string{"053_knowledge_entries.sql", "057_knowledge_worldinfo.sql"} {
+		contents, err := os.ReadFile(filepath.Join("../../migrations", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(migrationsDir, name), contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migrations, err := matchstate.OpenPostgresStore(ctx, databaseURL, migrationsDir)
+	if err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
+	t.Cleanup(migrations.Close)
 	store, err := OpenPostgresStore(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open knowledge postgres store: %v", err)
 	}
 	t.Cleanup(store.Close)
 	return store
+}
+
+func isolatedKnowledgeDatabase(t *testing.T, databaseURL string) string {
+	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	schema := fmt.Sprintf("knowledge_fixture_%d", time.Now().UnixNano())
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+quotedSchema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, "DROP SCHEMA "+quotedSchema+" CASCADE"); err != nil {
+			t.Errorf("drop isolated knowledge schema: %v", err)
+		}
+	})
+	if strings.HasPrefix(databaseURL, "postgres://") || strings.HasPrefix(databaseURL, "postgresql://") {
+		connectionURL, err := url.Parse(databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := connectionURL.Query()
+		query.Set("search_path", schema)
+		connectionURL.RawQuery = query.Encode()
+		return connectionURL.String()
+	}
+	return databaseURL + " search_path=" + schema
 }
 
 func TestPostgresStoreParity(t *testing.T) {
@@ -38,11 +93,11 @@ func TestPostgresSeedIdempotentAndEditVisible(t *testing.T) {
 	ctx := context.Background()
 	store := openTestPostgresStore(t)
 
-	seeded, err := SeedDir(ctx, store, "../../../knowledge")
+	seeded, err := SeedDir(ctx, store, "../../knowledge")
 	if err != nil {
 		t.Fatalf("seed repo yaml: %v", err)
 	}
-	reseeded, err := SeedDir(ctx, store, "../../../knowledge")
+	reseeded, err := SeedDir(ctx, store, "../../knowledge")
 	if err != nil {
 		t.Fatalf("reseed: %v", err)
 	}

@@ -2,10 +2,14 @@ package knowledge
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 type stubEmbedder struct{ vector []float32 }
@@ -13,7 +17,7 @@ type stubEmbedder struct{ vector []float32 }
 func (s stubEmbedder) Embed(_ context.Context, text string) ([]float32, error) { return s.vector, nil }
 
 // topicEmbedder 按文本定向量：含「越位/犯规」的主题聚在一簇，其余在另一簇
-//——模拟真实 embedding 的语义分簇。
+// ——模拟真实 embedding 的语义分簇。
 type topicEmbedder struct{}
 
 func (topicEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
@@ -47,6 +51,7 @@ confidence: 0.3
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
+	t.Cleanup(func() { _ = library.Close() })
 	return library
 }
 
@@ -61,10 +66,228 @@ func TestSearchKeywordHit(t *testing.T) {
 	}
 }
 
+func TestSearchResultDoesNotMutateGeneration(t *testing.T) {
+	library := writeLibrary(t, nil)
+	entry, ok := library.Search(nil, "越位")
+	if !ok {
+		t.Fatal("nil context search should still find the entry")
+	}
+	entry.Topics[0] = "被调用方改写"
+	entry, ok = library.Search(context.Background(), "越位")
+	if !ok || entry.ID != "rule-offside" {
+		t.Fatalf("generation was mutated through result: %+v, ok=%v", entry, ok)
+	}
+}
+
 func TestSearchNoHitReturnsFalse(t *testing.T) {
 	library := writeLibrary(t, nil)
 	if _, ok := library.Search(context.Background(), "今天天气怎么样"); ok {
 		t.Fatal("irrelevant query must not hit")
+	}
+}
+
+type slowWarmupEmbedder struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (e *slowWarmupEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if strings.Contains(text, "越位") {
+		e.once.Do(func() { close(e.started) })
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return []float32{1, 0}, nil
+}
+
+func TestSearchUsesKeywordBudgetWhileWarmupIsSlow(t *testing.T) {
+	embedder := &slowWarmupEmbedder{started: make(chan struct{})}
+	library := writeLibrary(t, embedder)
+	defer library.Close()
+	select {
+	case <-embedder.started:
+	case <-time.After(time.Second):
+		t.Fatal("warmup did not start")
+	}
+	started := time.Now()
+	entry, ok := library.Search(context.Background(), "越位")
+	if elapsed := time.Since(started); elapsed > 250*time.Millisecond {
+		t.Fatalf("keyword fallback waited too long: %s", elapsed)
+	}
+	if !ok || entry.ID != "rule-offside" {
+		t.Fatalf("keyword fallback = %+v, ok=%v", entry, ok)
+	}
+}
+
+type boundedEmbedder struct {
+	mu     sync.Mutex
+	active int
+	max    int
+}
+
+func (e *boundedEmbedder) Embed(ctx context.Context, _ string) ([]float32, error) {
+	e.mu.Lock()
+	e.active++
+	if e.active > e.max {
+		e.max = e.active
+	}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.active--
+		e.mu.Unlock()
+	}()
+	select {
+	case <-time.After(10 * time.Millisecond):
+		return []float32{1, 0}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestKnowledgeWarmupHasBoundedConcurrency(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 12; i++ {
+		content := fmt.Sprintf("id: rule-%02d\ntopics: [\"主题-%02d\"]\nanswer: \"答案\"\nsource: \"test\"\nconfidence: 0.9\n", i, i)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("rule-%02d.yaml", i)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	embedder := &boundedEmbedder{}
+	library, err := Load(dir, embedder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer library.Close()
+	generation := library.snapshotGeneration()
+	select {
+	case <-generation.ready:
+	case <-time.After(time.Second):
+		t.Fatal("warmup did not finish")
+	}
+	embedder.mu.Lock()
+	max := embedder.max
+	embedder.mu.Unlock()
+	if max > 4 {
+		t.Fatalf("warmup concurrency = %d, want <= 4", max)
+	}
+}
+
+type failingWarmupEmbedder struct{}
+
+func (failingWarmupEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	if strings.Contains(text, "玄学") {
+		return nil, errors.New("embedding unavailable")
+	}
+	return []float32{1, 0}, nil
+}
+
+func TestWarmupFailureDeterministicallyDisablesVectorPath(t *testing.T) {
+	library := writeLibrary(t, failingWarmupEmbedder{})
+	defer library.Close()
+	generation := library.snapshotGeneration()
+	select {
+	case <-generation.ready:
+	case <-time.After(time.Second):
+		t.Fatal("warmup did not finish")
+	}
+	if generation.vectorReady {
+		t.Fatal("failed warmup must disable vector path for the whole generation")
+	}
+	if entry, ok := library.Search(context.Background(), "越位"); !ok || entry.ID != "rule-offside" {
+		t.Fatalf("keyword fallback after failed warmup = %+v, ok=%v", entry, ok)
+	}
+	if _, ok := library.Search(context.Background(), "语义查询"); ok {
+		t.Fatal("failed warmup must not produce a vector-only hit")
+	}
+}
+
+type reloadEmbedder struct {
+	queryStarted chan struct{}
+	release      chan struct{}
+	once         sync.Once
+}
+
+func (e *reloadEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if text == "旧查询" {
+		e.once.Do(func() { close(e.queryStarted) })
+		select {
+		case <-e.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return []float32{1, 0}, nil
+	}
+	if strings.Contains(text, "旧") {
+		return []float32{1, 0}, nil
+	}
+	return []float32{0, 1}, nil
+}
+
+func TestSearchKeepsOldGenerationDuringReload(t *testing.T) {
+	store := NewMemoryStore()
+	if _, err := store.Put(context.Background(), Entry{ID: "old", Topics: []string{"旧主题"}, Answer: "旧答案", Source: "test", Confidence: 0.9, EffectiveAt: time.Now()}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	embedder := &reloadEmbedder{queryStarted: make(chan struct{}), release: make(chan struct{})}
+	library, err := NewStoreLibrary(context.Background(), store, embedder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer library.Close()
+	oldGeneration := library.snapshotGeneration()
+	select {
+	case <-oldGeneration.ready:
+	case <-time.After(time.Second):
+		t.Fatal("initial warmup did not finish")
+	}
+	result := make(chan Entry, 1)
+	go func() {
+		entry, _ := library.Search(context.Background(), "旧查询")
+		result <- entry
+	}()
+	select {
+	case <-embedder.queryStarted:
+	case <-time.After(time.Second):
+		t.Fatal("old query embedding did not start")
+	}
+	if _, err := store.Put(context.Background(), Entry{ID: "new", Topics: []string{"新主题"}, Answer: "新答案", Source: "test", Confidence: 0.9, EffectiveAt: time.Now()}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := library.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	close(embedder.release)
+	select {
+	case entry := <-result:
+		if entry.ID != "old" {
+			t.Fatalf("in-flight query switched generation: got %q", entry.ID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("old query did not finish")
+	}
+}
+
+func TestReloadPublishesLatestSameIDEdit(t *testing.T) {
+	store := NewMemoryStore()
+	entry := Entry{ID: "same", Topics: []string{"旧主题"}, Answer: "旧答案", Source: "test", Confidence: 0.9, EffectiveAt: time.Now()}
+	if _, err := store.Put(context.Background(), entry, "test"); err != nil {
+		t.Fatal(err)
+	}
+	library, err := NewStoreLibrary(context.Background(), store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer library.Close()
+	if _, err := store.Put(context.Background(), Entry{ID: "same", Topics: []string{"新主题"}, Answer: "新答案", Source: "test", Confidence: 0.9, EffectiveAt: time.Now()}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := library.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := library.Search(context.Background(), "新主题")
+	if !ok || got.Answer != "新答案" {
+		t.Fatalf("same-id edit not published: %+v, ok=%v", got, ok)
 	}
 }
 

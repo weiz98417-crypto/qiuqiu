@@ -14,6 +14,7 @@ import '../services/lipsync_health_reporter.dart';
 import '../services/preferences_service.dart';
 import '../services/recorder_stub.dart';
 import '../services/session_service.dart';
+import '../services/session_execution.dart';
 import '../services/match_session_controller.dart';
 import '../services/match_view_data.dart';
 import '../services/journal_service.dart';
@@ -68,6 +69,7 @@ class _MatchScreenState extends State<MatchScreen> {
   final SessionService _sessions = SessionService();
   final MatchOverviewService _overviewService = MatchOverviewService();
   late final MatchSessionController _sessionController;
+  late final SessionExecution _sessionExecution;
   final VADService _vad = VADService();
   // 远程轮次模型插槽（voice-turn-detection 决策 c）：提前问经既有 WS
   // turn_query 上行、turn_result 下行回填，挂入 VAD 判定链的 model 阶段。
@@ -95,20 +97,16 @@ class _MatchScreenState extends State<MatchScreen> {
   bool _isHoldingToTalk = false;
   String _userId = '';
   int _signalSequence = 0;
-  Timer? _presentationReturnTimer;
   Timer? _idleTicker;
   Timer? _clockTicker;
   String _deviceId = '';
   SocketStatus _lastSocketStatus = SocketStatus.connecting;
 
-  /// 最近一次下发的播放音频：自打断兜底（voice-duplex 1.4）恢复播放时
-  /// 重新入队。播放器 pause 即销毁句柄，无法原地续播，只能整句重放。
-  (Uint8List, PendingAudio)? _lastPlayback;
-
   /// 唤醒词服务（wake-word-kws 10.3）：设置开启且平台支持时实例化。
   /// 麦克风与 VAD 互斥——空闲态 KWS 持麦监听「你好球球」，VAD 收音即挂起，
   /// VAD 停麦恢复；唤醒→与麦克风同路的 freeTalk 会话起路径。
   WakeService? _wake;
+
   /// 唤醒打开的会话：用户一直不说话的回静默兜底（proposal「无后续语音
   /// 超时回静默」）；首句出口或会话结束即解除。
   Timer? _wakeConversationTimer;
@@ -134,6 +132,7 @@ class _MatchScreenState extends State<MatchScreen> {
   /// the motion's last frame until the ReturnMode decay (which drops
   /// activePresentation, so the flag falls back to false) or the next apply.
   bool get _holdLastFrame => _activePresentation?.holdLastFrame ?? false;
+  Duration get _presentationHold => _activePresentation?.hold ?? Duration.zero;
 
   String? get _notice => _sessionController.state.notice;
 
@@ -171,6 +170,76 @@ class _MatchScreenState extends State<MatchScreen> {
     _sessionController = MatchSessionController(
       initialMatch: widget.initialMatch ?? const MatchViewData(),
     );
+    _sessionExecution = SessionExecution(
+      controller: _sessionController,
+      ports: SessionExecutionPorts(
+        send: _socket.send,
+        afterDisplay: (send) =>
+            WidgetsBinding.instance.addPostFrameCallback((_) => send()),
+        play: (audio, metadata, cancellation) async {
+          if (!mounted || cancellation.isCancelled) return;
+          final spoken = metadata.spokenText?.trim() ?? '';
+          final words = metadata.wordTimestamps ?? const <Map<String, dynamic>>[];
+          if (spoken.isNotEmpty || words.isNotEmpty) {
+            _live2dKey.currentState?.queueLipSyncWords(spoken, words);
+          }
+          _live2dKey.currentState
+              ?.queueLipSyncAudio(audio, mime: metadata.mime);
+          await _audio.playEncoded(
+            audio,
+            mime: metadata.mime,
+            traceId: metadata.traceId,
+            deliveryKey: metadata.deliveryKey,
+            cancellation: cancellation,
+          );
+        },
+        pause: () async {
+          _vad.notifyPlaybackEnded();
+          _live2dKey.currentState?.stopLipSync();
+          await _audio.pause();
+        },
+        startCapture: (pushToTalk, cancellation) async {
+          await _wake?.notifySessionStarted();
+          if (mounted && !cancellation.isCancelled) {
+            await _vad.startListening(
+                pushToTalk ? VADMode.pushToTalk : VADMode.freeTalk);
+          }
+        },
+        stopCapture: _vad.stopListening,
+        startTranscription: _startStreamingCapture,
+        cancelTranscription: () =>
+            _streamingTranscription.cancelActive(_socket.send),
+        discardTranscriptions: () =>
+            _streamingTranscription.cancelAll(_socket.send),
+        persistFirstMeeting: _preferences.markFirstMeetingCompleted,
+        openTextMode: () {
+          if (mounted) setState(() => _textMode = true);
+        },
+        reconnect: _reconnectWithFreshSession,
+        sendFallback: (fallback) => _submitLegacyVoice(
+          fallback.audio,
+          queueIfOffline: false,
+          signalId: fallback.signalId,
+        ),
+        release: () async {
+          Future<void> release(FutureOr<void> Function() action) async {
+            try {
+              await action();
+            } catch (_) {}
+          }
+
+          for (final subscription in _subscriptions) {
+            await release(subscription.cancel);
+          }
+          await release(() => _streamingTranscription.cancelAll(_socket.send));
+          await release(_remoteTurn.dispose);
+          await release(_vad.dispose);
+          await release(() async => _wake?.dispose());
+          await release(_audio.dispose);
+          await release(_socket.dispose);
+        },
+      ),
+    );
     // 远程轮次模型：发送器绑既有 WS，插槽挂入 VAD 判定链（null 结果/断线
     // 时插槽自动下探静默档，无需独立开关）。
     _remoteTurn = RemoteTurnModel(send: _socket.send);
@@ -196,6 +265,10 @@ class _MatchScreenState extends State<MatchScreen> {
   void _bindServices() {
     _socket.setRefreshTokenCallback(_refreshSessionToken);
     _subscriptions.addAll([
+      _sessions.onLogout.listen((_) {
+        _rejectAuthentication();
+        _socket.invalidateAuthentication();
+      }),
       _socket.onMessage.listen(_handleSocketMessage),
       _socket.onBinary.listen(_handleAudioBytes),
       _socket.statusStream.listen(_handleSocketStatus),
@@ -255,7 +328,10 @@ class _MatchScreenState extends State<MatchScreen> {
   /// 唤醒词开关同步（wake-word-kws 10.3）：设置页开关（默认关）落到
   /// WakeService；web/不支持平台一律不开（web 排除，iOS 留配置位）。
   Future<void> _syncWakeService(UserProfile profile) async {
-    if (kIsWeb || !isWakePlatformSupported || !profile.wakeWordEnabled) {
+    if (!_sessionExecution.captureAllowed ||
+        kIsWeb ||
+        !isWakePlatformSupported ||
+        !profile.wakeWordEnabled) {
       await _wake?.setEnabled(false);
       return;
     }
@@ -286,8 +362,8 @@ class _MatchScreenState extends State<MatchScreen> {
   /// （asr_start 既有链路），8s 无后续语音回静默（复用静默兜底语义）。
   Future<void> _handleWake(KwsHit hit) async {
     if (!mounted || !_insideMatch) return;
-    final performance = (await loadPresentationMap())
-        .eventFor(PresentationMap.wakeEventClass);
+    final performance =
+        (await loadPresentationMap()).eventFor(PresentationMap.wakeEventClass);
     if (performance != null) {
       _sessionController.setExpression(performance.$1);
       _sessionController.setMotion(performance.$2);
@@ -295,7 +371,7 @@ class _MatchScreenState extends State<MatchScreen> {
     // 先还麦克风（挂起 KWS）再起会话：两端Android 不得双持收音。
     await _wake?.notifySessionStarted();
     if (!mounted) return;
-    await _vad.startListening(VADMode.freeTalk);
+    await _sessionExecution.startCapture();
     _wakeOpenSession = true;
     _wakeConversationTimer?.cancel();
     _wakeConversationTimer = Timer(const Duration(seconds: 8), () {
@@ -303,7 +379,7 @@ class _MatchScreenState extends State<MatchScreen> {
       _wakeOpenSession = false;
       if (_vad.isListening) {
         // 无后续语音：停麦回静默；VAD idle 事件会把 KWS 恢复回 armed。
-        _vad.stopListening();
+        _sessionExecution.stopCapture();
       }
     });
   }
@@ -375,8 +451,15 @@ class _MatchScreenState extends State<MatchScreen> {
         });
       }
       return session.accessToken;
-    } catch (_) {
-      return null;
+    } on SessionException catch (error) {
+      if (error.statusCode == 401 ||
+          error.statusCode == 403 ||
+          error.statusCode == 409) {
+        return null;
+      }
+      throw SessionRefreshUnavailable(error);
+    } catch (error) {
+      throw SessionRefreshUnavailable(error);
     }
   }
 
@@ -394,16 +477,18 @@ class _MatchScreenState extends State<MatchScreen> {
       }
       return session.accessToken;
     } on SessionException catch (error) {
-      if (error.statusCode != 409) return null;
-      return _restartAsNewIdentity();
-    } catch (_) {
-      return null;
+      if (error.statusCode == 409) return _restartAsNewIdentity();
+      if (error.statusCode == 401 || error.statusCode == 403) return null;
+      throw SessionRefreshUnavailable(error);
+    } catch (error) {
+      throw SessionRefreshUnavailable(error);
     }
   }
 
   void _handleSocketStatus(SocketStatus status) {
     if (!mounted) return;
     if (status != SocketStatus.connected) {
+      _sessionExecution.connectionLost();
       for (final fallback in _streamingTranscription.cancelAll(_socket.send)) {
         _sessionController.queueReconnectVoiceFallback(
           ReconnectVoiceFallback(
@@ -419,6 +504,12 @@ class _MatchScreenState extends State<MatchScreen> {
     ));
     _runSessionCommands();
     if (status == SocketStatus.connected) {
+      if (_sessionExecution.restoreAuthentication()) {
+        unawaited(_syncWakeService(_profile));
+        if (_insideMatch && _continuousEnabled) {
+          unawaited(_sessionExecution.startCapture());
+        }
+      }
       if (widget.autoEnter && !_insideMatch) {
         unawaited(_enterMatch());
       }
@@ -434,10 +525,20 @@ class _MatchScreenState extends State<MatchScreen> {
     _lastSocketStatus = status;
   }
 
+  void _rejectAuthentication() {
+    _wakeOpenSession = false;
+    _wakeConversationTimer?.cancel();
+    unawaited(_wake?.setEnabled(false));
+    _sessionExecution.rejectAuthentication();
+  }
+
   void _handleSocketMessage(Map<String, dynamic> message) {
     if (!mounted) return;
     final type = message['type'] as String? ?? '';
     switch (type) {
+      case 'auth_invalid':
+        _rejectAuthentication();
+        break;
       case 'transcript_partial':
       case 'transcript_final':
       case 'transcript_error':
@@ -448,8 +549,12 @@ class _MatchScreenState extends State<MatchScreen> {
         // null（服务端未配置 sidecar/转发失败），插槽按未决下探静默档。
         _remoteTurn.acceptResult(
           utteranceId: message['utteranceId'] as String? ?? '',
-          isComplete:
-              message['isComplete'] is bool ? message['isComplete'] as bool : null,
+          queryId: message['queryId'] is String
+              ? message['queryId'] as String
+              : null,
+          isComplete: message['isComplete'] is bool
+              ? message['isComplete'] as bool
+              : null,
         );
         break;
       case 'match_snapshot':
@@ -515,6 +620,13 @@ class _MatchScreenState extends State<MatchScreen> {
         _handleLegacyEvent(message);
         break;
       case 'voice_audio':
+        final rawTimestamps = message['wordTimestamps'];
+        final wordTimestamps = rawTimestamps is List
+            ? rawTimestamps
+                .whereType<Map>()
+                .map((item) => item.cast<String, dynamic>())
+                .toList(growable: false)
+            : null;
         _sessionController.queueAudioMetadata(
             PendingAudio(
               mime: message['mime'] as String? ?? 'audio/wav',
@@ -524,6 +636,8 @@ class _MatchScreenState extends State<MatchScreen> {
               sentenceIndex: _integer(message['sentenceIndex']),
               byteLength: _integer(message['byteLength']),
               backchannelText: message['text']?.toString(),
+              spokenText: message['spokenText']?.toString(),
+              wordTimestamps: wordTimestamps,
             ),
             source: message['source']?.toString());
         break;
@@ -681,6 +795,7 @@ class _MatchScreenState extends State<MatchScreen> {
   }
 
   void _handleAudioChunk(Uint8List audio) {
+    if (!_sessionExecution.captureAllowed) return;
     _streamingTranscription.append(audio, _socket.send);
   }
 
@@ -737,7 +852,7 @@ class _MatchScreenState extends State<MatchScreen> {
     bool queueIfOffline = true,
     String? signalId,
   }) {
-    if (audio.isEmpty) return false;
+    if (audio.isEmpty || !_sessionExecution.captureAllowed) return false;
     final turnSignalId = signalId ?? _nextSignalId();
     final sent = _socket.send({
       'type': 'user_speech',
@@ -762,6 +877,10 @@ class _MatchScreenState extends State<MatchScreen> {
 
   void _handleVadEvent(VADEvent event) {
     if (!mounted) return;
+    if (!_sessionExecution.captureAllowed) {
+      _vad.drainAudio();
+      return;
+    }
     switch (event.state) {
       case VADState.listening:
         // 麦克风互斥（wake-word-kws 10.3）：VAD 收音起，KWS 挂起
@@ -824,6 +943,15 @@ class _MatchScreenState extends State<MatchScreen> {
     if (state.status == AudioPlaybackStatus.failed) {
       debugPrint('Audio playback failed: ${state.error}');
     }
+    final current = _sessionExecution.handlePlayback(
+      state.status.name,
+      traceId: state.traceId,
+      deliveryKey: state.deliveryKey,
+      continuousEnabled: _continuousEnabled,
+      error: state.error,
+      cancellation: state.cancellation,
+    );
+    if (!current) return;
     // 播放起止回报给 VAD：抢断门以播放开始为 squash 窗锚点（voice-duplex）。
     if (state.status == AudioPlaybackStatus.started) {
       _vad.notifyPlaybackStarted();
@@ -839,20 +967,6 @@ class _MatchScreenState extends State<MatchScreen> {
         live2d.stopLipSync();
       }
     }
-    _sessionController.dispatch(PlaybackSessionEvent(
-      switch (state.status) {
-        AudioPlaybackStatus.started => 'started',
-        AudioPlaybackStatus.ended => 'ended',
-        AudioPlaybackStatus.interrupted => 'interrupted',
-        AudioPlaybackStatus.blocked => 'blocked',
-        AudioPlaybackStatus.failed => 'failed',
-      },
-      traceId: state.traceId,
-      deliveryKey: state.deliveryKey,
-      continuousEnabled: _continuousEnabled,
-      error: state.error,
-    ));
-    _runSessionCommands();
   }
 
   Future<void> _enterMatch() async {
@@ -879,7 +993,7 @@ class _MatchScreenState extends State<MatchScreen> {
       _runSessionCommands();
       if (sent) return;
     } else if (_continuousEnabled) {
-      await _vad.startListening(VADMode.freeTalk);
+      await _sessionExecution.startCapture();
     }
   }
 
@@ -893,7 +1007,7 @@ class _MatchScreenState extends State<MatchScreen> {
       _sessionController.cancelLeaving();
       return;
     }
-    _vad.stopListening();
+    _sessionExecution.stopCapture();
     if (_sessionController.leavingActiveSession) {
       _socket.send({
         'type': 'session_closed',
@@ -901,11 +1015,9 @@ class _MatchScreenState extends State<MatchScreen> {
         'reason': 'user_left',
       });
     }
-    await _audio.pause();
     _sessionController.dispatch(const AudioQueueClearedSessionEvent());
     _runSessionCommands();
-    _streamingTranscription.cancelAll(_socket.send);
-    await _socket.dispose();
+    await _sessionExecution.dispose();
     _sessionController.left();
     await _returnToCatalog();
   }
@@ -990,9 +1102,9 @@ class _MatchScreenState extends State<MatchScreen> {
     );
     await _preferences.save(updated);
     if (enabled) {
-      await _vad.startListening(VADMode.freeTalk);
+      await _sessionExecution.startCapture();
     } else {
-      _vad.stopListening();
+      _sessionExecution.stopCapture();
       await _audio.pause();
     }
   }
@@ -1001,12 +1113,12 @@ class _MatchScreenState extends State<MatchScreen> {
     if (_isHoldingToTalk) return;
     if (_continuousEnabled) {
       if (!_vad.isListening) {
-        await _vad.startListening(VADMode.freeTalk);
+        await _sessionExecution.startCapture();
       }
       return;
     }
     _isHoldingToTalk = true;
-    await _vad.startListening(VADMode.pushToTalk);
+    await _sessionExecution.startCapture(pushToTalk: true);
     _vad.onSpeechDetected();
   }
 
@@ -1083,7 +1195,7 @@ class _MatchScreenState extends State<MatchScreen> {
     _streamingTranscription.cancelActive(_socket.send);
     await _vad.selectInputDevice(selected);
     if (_continuousEnabled && !_vad.isListening) {
-      await _vad.startListening(VADMode.freeTalk);
+      await _sessionExecution.startCapture();
     }
     if (!mounted) return;
     _sessionController.selectAudioInput(selected);
@@ -1132,8 +1244,7 @@ class _MatchScreenState extends State<MatchScreen> {
     _openThreadsLoaded = true;
     try {
       final token = _pendingAccessToken;
-      final service =
-          _openThreadsService ??= OpenThreadsService();
+      final service = _openThreadsService ??= OpenThreadsService();
       final threads = await service.fetch(
         baseUrl: normalizeAPIBaseURL(_socketUrl()),
         accessToken: token,
@@ -1198,9 +1309,9 @@ class _MatchScreenState extends State<MatchScreen> {
     await _audio.setMuted(!saved.soundEnabled);
     if (_insideMatch && continuousChanged) {
       if (saved.continuousConversation) {
-        await _vad.startListening(VADMode.freeTalk);
+        await _sessionExecution.startCapture();
       } else {
-        _vad.stopListening();
+        _sessionExecution.stopCapture();
       }
     }
   }
@@ -1224,6 +1335,7 @@ class _MatchScreenState extends State<MatchScreen> {
       ),
     );
   }
+
   Future<void> _openPortrait() async {
     await Navigator.push(
       context,
@@ -1245,16 +1357,6 @@ class _MatchScreenState extends State<MatchScreen> {
     );
   }
 
-  void _schedulePresentationReturn() {
-    final presentation = _activePresentation;
-    if (presentation == null) return;
-    _presentationReturnTimer?.cancel();
-    _presentationReturnTimer = Timer(presentation.hold, () {
-      if (!mounted || !identical(_activePresentation, presentation)) return;
-      _sessionController.returnPresentation(presentation);
-    });
-  }
-
   /// Quiet-stretch idle re-pick: maps the last received affect vector onto a
   /// tier and replays the tier's idle motion (hysteresis in IdleTierPicker).
   void _repickIdleMotion() {
@@ -1269,91 +1371,17 @@ class _MatchScreenState extends State<MatchScreen> {
     _sessionController.setMotion(motion);
   }
 
-  /// 自打断兜底（voice-duplex 1.4）：被判回声误停的那句重新走
-  /// queue→consume→play 下发链路，字幕与嘴型随播放态自然恢复。
-  void _resumeInterruptedPlayback() {
-    final playback = _lastPlayback;
-    if (playback == null) return;
-    _sessionController.queueAudioMetadata(playback.$2);
-    _handleAudioBytes(playback.$1);
-  }
-
-  void _runSessionCommands() {
-    while (true) {
-      final commands = _sessionController.takeCommands();
-      if (commands.isEmpty) return;
-      for (final command in commands) {
-        switch (command) {
-          case SendSocketCommand(:final message):
-            if (message['type'] == 'reply_displayed') {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) _socket.send(message);
-              });
-            } else {
-              _socket.send(message);
-            }
-          case PauseAudioCommand():
-            unawaited(_audio.pause());
-          case PlayAudioCommand(:final audio, :final metadata):
-            _lastPlayback = (audio, metadata);
-            _live2dKey.currentState?.queueLipSyncAudio(
-              audio,
-              mime: metadata.mime,
-            );
-            unawaited(_audio.playEncoded(
-              audio,
-              mime: metadata.mime,
-              traceId: metadata.traceId,
-              deliveryKey: metadata.deliveryKey,
-            ));
-          case ResumeInterruptedPlaybackCommand():
-            _resumeInterruptedPlayback();
-          case StartVadCommand():
-            unawaited(_vad.startListening(VADMode.freeTalk));
-          case StartStreamingCaptureCommand():
-            _startStreamingCapture();
-          case CancelActiveTranscriptionCommand():
-            _streamingTranscription.cancelActive(_socket.send);
-          case SchedulePresentationReturnCommand():
-            _schedulePresentationReturn();
-          case CancelPresentationReturnCommand():
-            _presentationReturnTimer?.cancel();
-          case PersistFirstMeetingCommand():
-            unawaited(_preferences.markFirstMeetingCompleted());
-          case OpenTextModeCommand():
-            if (mounted) setState(() => _textMode = true);
-          case RequestSessionReconnectCommand():
-            unawaited(_reconnectWithFreshSession());
-          case SendReconnectVoiceCommand(:final fallback):
-            final sent = _submitLegacyVoice(
-              fallback.audio,
-              queueIfOffline: false,
-              signalId: fallback.signalId,
-            );
-            _sessionController.completeReconnectVoiceFallback(sent);
-        }
-      }
-    }
-  }
+  void _runSessionCommands() => _sessionExecution.run();
 
   @override
   void dispose() {
-    _presentationReturnTimer?.cancel();
     _idleTicker?.cancel();
     _clockTicker?.cancel();
     _wakeConversationTimer?.cancel();
-    for (final subscription in _subscriptions) {
-      unawaited(subscription.cancel());
-    }
-    _streamingTranscription.cancelAll(_socket.send);
+    unawaited(_sessionExecution.dispose());
     _textController.dispose();
     _sessionController.removeListener(_onSessionStateChanged);
     _sessionController.dispose();
-    _remoteTurn.dispose();
-    _vad.dispose();
-    unawaited(_wake?.dispose());
-    unawaited(_audio.dispose());
-    unawaited(_socket.dispose());
     _sessions.close();
     _overviewService.close();
     super.dispose();
@@ -1390,6 +1418,7 @@ class _MatchScreenState extends State<MatchScreen> {
                         expression: _expression,
                         motion: _motion,
                         holdLastFrame: _holdLastFrame,
+                        presentationHold: _presentationHold,
                         isSpeaking: _phase == MatchSessionPhase.speaking,
                         phase: _phase,
                         socketStatus: _socketStatus,
@@ -1410,9 +1439,15 @@ class _MatchScreenState extends State<MatchScreen> {
                         onChooseAudioInput: _chooseAudioInput,
                         onOpenSettings: _openSettings,
                         onLipSyncDegraded: _reportLipSyncDegraded,
-                        openThreadLabel: _openThreads.isEmpty ? null : _openThreads.first.displayLabel,
-                        openThreadContent: _openThreads.isEmpty ? null : _openThreads.first.content,
-                        onContinueThread: _openThreads.isEmpty ? null : () => _continueOpenThread(_openThreads.first),
+                        openThreadLabel: _openThreads.isEmpty
+                            ? null
+                            : _openThreads.first.displayLabel,
+                        openThreadContent: _openThreads.isEmpty
+                            ? null
+                            : _openThreads.first.content,
+                        onContinueThread: _openThreads.isEmpty
+                            ? null
+                            : () => _continueOpenThread(_openThreads.first),
                         onLeave: _leaveMatch,
                         onSwitchMatch: _switchMatch,
                         onReturnToCatalog: () => _leaveMatch(confirm: false),
@@ -1460,6 +1495,7 @@ class _LiveMatchExperience extends StatelessWidget {
   final String expression;
   final String? motion;
   final bool holdLastFrame;
+  final Duration presentationHold;
   final bool isSpeaking;
   final MatchSessionPhase phase;
   final SocketStatus socketStatus;
@@ -1498,6 +1534,7 @@ class _LiveMatchExperience extends StatelessWidget {
     required this.expression,
     required this.motion,
     required this.holdLastFrame,
+    required this.presentationHold,
     required this.isSpeaking,
     required this.phase,
     required this.socketStatus,
@@ -1557,6 +1594,7 @@ class _LiveMatchExperience extends StatelessWidget {
                             expression: expression,
                             motion: motion,
                             holdLastFrame: holdLastFrame,
+                            presentationHold: presentationHold,
                             isSpeaking: isSpeaking,
                             socketStatus: socketStatus,
                             subtitlesEnabled: subtitlesEnabled,
@@ -1698,6 +1736,7 @@ class _CharacterStage extends StatelessWidget {
   final String expression;
   final String? motion;
   final bool holdLastFrame;
+  final Duration presentationHold;
   final bool isSpeaking;
   final SocketStatus socketStatus;
   final bool subtitlesEnabled;
@@ -1717,6 +1756,7 @@ class _CharacterStage extends StatelessWidget {
     required this.expression,
     required this.motion,
     required this.holdLastFrame,
+    required this.presentationHold,
     required this.isSpeaking,
     required this.socketStatus,
     required this.subtitlesEnabled,
@@ -1746,12 +1786,14 @@ class _CharacterStage extends StatelessWidget {
               isSpeaking: isSpeaking,
               motion: motion,
               holdLastFrame: holdLastFrame,
+              presentationHold: presentationHold,
               onLipSyncDegraded: onLipSyncDegraded,
             ),
             // 进球爆屏：按事件 ID 边沿触发（每个新进球播一次，重建不重放）。
             Positioned.fill(
               child: IgnorePointer(
-                child: _GoalBurstOverlay(latestGoalEventId: match.latestGoalEventId),
+                child: _GoalBurstOverlay(
+                    latestGoalEventId: match.latestGoalEventId),
               ),
             ),
             Positioned(

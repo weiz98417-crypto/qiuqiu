@@ -126,14 +126,20 @@ func (m *PortraitMaintainer) Consolidate(ctx context.Context, userID string, cla
 	// 写回 dry-run（memory-scoring 8.3）：一次轻量 LLM 自查（与画像矛盾/
 	// 噪声闲聊/越权记比赛事实），不过审记审计跳过——一次额外调用换画像
 	// 质量（Letta sleep-time compute / MIRIX Auto-Dream 同模式）。评审缺
-	// 席=直落（现状，缺席测试）；审查失败也直落（reviewer 是质量闸不是
-	// 可用性闸，故障不阻断画像维护；比分红线已由上方硬门确定性兜住）。
+	// 席=直落。审查或读取失败在反思的 strict 上下文中返回错误并重试；
+	// 其他调用保持失败时继续维护的兼容语义。明确拒绝则记 NOOP 审计。
 	if m.reviewer != nil {
 		existing, entriesErr := m.validTopicEntries(ctx, userID, claim.Topic)
+		if entriesErr != nil && reflectionStrictReview(ctx) {
+			return OpDecision{}, entriesErr
+		}
 		if entriesErr == nil {
 			reviewCtx, reviewCancel := context.WithTimeout(ctx, 10*time.Second)
 			verdict, reviewErr := m.reviewer.ReviewWriteback(reviewCtx, userID, claim, existing)
 			reviewCancel()
+			if reviewErr != nil && reflectionStrictReview(ctx) {
+				return OpDecision{}, reviewErr
+			}
 			if reviewErr == nil && !verdict.OK {
 				decision := OpDecision{Op: PortraitOpNoop, Reason: "writeback_rejected: " + verdict.Reason}
 				m.recordAudit(ctx, userID, claim, decision, ReasonPortraitOpNoop)
@@ -173,6 +179,13 @@ func (m *PortraitMaintainer) Consolidate(ctx context.Context, userID string, cla
 	m.recordAudit(ctx, userID, claim, decision, ReasonPortraitOpApplied)
 	m.landShadowSlots(ctx, userID, claim, decision)
 	return decision, nil
+}
+
+type reflectionReviewKey struct{}
+
+func reflectionStrictReview(ctx context.Context) bool {
+	strict, _ := ctx.Value(reflectionReviewKey{}).(bool)
+	return strict
 }
 
 // landShadowSlots 落地合成槽遮蔽（阶段二收口）：UPDATE/DELETE 使权威层换值

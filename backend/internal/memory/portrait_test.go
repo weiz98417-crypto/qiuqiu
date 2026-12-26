@@ -105,7 +105,7 @@ func TestQueuePortraitLayersOverlayOverSynthesisAndForwardsMutations(t *testing.
 	}
 	var put *recordedRequest
 	for _, request := range requestsFn() {
-		if request.method == http.MethodPut && strings.HasSuffix(request.path, "/users/profile/"+url.PathEscape("qiuqiu-user-1")+"/prof-team") {
+		if request.method == http.MethodPut && strings.HasSuffix(request.path, "/users/profile/"+url.PathEscape("5fcee105-a1c2-5633-a2c2-2be401805e84")+"/prof-team") {
 			request := request
 			put = &request
 		}
@@ -151,8 +151,65 @@ type failingListOverlays struct {
 	listErr error
 }
 
-func (f *failingListOverlays) CurrentPortrait(context.Context, string) ([]PortraitOverlay, error) {
-	return nil, f.listErr
+func (f *failingListOverlays) CurrentPortrait(ctx context.Context, userID string) ([]PortraitOverlay, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.MemoryPortraitOverlays.CurrentPortrait(ctx, userID)
+}
+
+func TestQueuePortraitAbstainsUntilLocalAuthorityReadRecovers(t *testing.T) {
+	for _, operation := range []string{"edit", "forget"} {
+		t.Run(operation, func(t *testing.T) {
+			server, _ := stubMemobaseServer(func(request recordedRequest) (int, []byte) {
+				switch {
+				case request.method == http.MethodPut || request.method == http.MethodDelete:
+					return http.StatusInternalServerError, []byte("remote mutation unavailable")
+				case strings.HasPrefix(request.path, "/api/v1/users/profile/"):
+					return http.StatusOK, memobaseOK(`{"profiles":[{"id":"team","content":"皇马","attributes":{"topic":"basic_info","sub_topic":"favorite_team"}}]}`)
+				default:
+					return http.StatusOK, memobaseOK(`{}`)
+				}
+			})
+			defer server.Close()
+			ctx := context.Background()
+			overlays := &failingListOverlays{MemoryPortraitOverlays: *NewMemoryPortraitOverlays()}
+			queue := NewQueue(NewMemobase(MemobaseConfig{BaseURL: server.URL, Token: "test-token"}), nil, nil, WithPortraitOverlays(overlays))
+			if operation == "edit" {
+				if _, err := queue.SetPortraitEntry(ctx, "user-1", "basic_info", "favorite_team", "巴萨", "team"); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := queue.ForgetPortraitEntry(ctx, "user-1", "basic_info", "favorite_team", "team"); err != nil {
+				t.Fatal(err)
+			}
+
+			overlays.listErr = errors.New("local authority unavailable")
+			portrait, err := queue.Portrait(ctx, "user-1")
+			if err != nil {
+				t.Fatalf("Portrait during local read failure must degrade to an empty portrait: %v", err)
+			}
+			if portrait.Block != "" || len(portrait.Entries) != 0 || !portrait.UpdatedAt.IsZero() {
+				t.Errorf("Portrait leaked unverified remote content during local read failure: %+v", portrait)
+			}
+			if entries, updatedAt := queue.PortraitEntries(ctx, "user-1"); len(entries) != 0 || !updatedAt.IsZero() {
+				t.Errorf("PortraitEntries leaked unverified remote content during local read failure: %+v, %v", entries, updatedAt)
+			}
+
+			overlays.listErr = nil
+			portrait, err = queue.Portrait(ctx, "user-1")
+			if err != nil {
+				t.Fatalf("Portrait after local read recovery: %v", err)
+			}
+			entries, _ := queue.PortraitEntries(ctx, "user-1")
+			if operation == "edit" {
+				if len(portrait.Entries) != 1 || portrait.Entries[0].Content != "巴萨" || portrait.Entries[0].Source != PortraitSourceUser || strings.Contains(portrait.Block, "皇马") || len(entries) != 1 || entries[0].Content != "巴萨" {
+					t.Fatalf("local edit did not survive recovery: portrait=%+v entries=%+v", portrait, entries)
+				}
+			} else if portrait.Block != "" || len(portrait.Entries) != 0 || len(entries) != 0 {
+				t.Fatalf("local tombstone did not survive recovery: portrait=%+v entries=%+v", portrait, entries)
+			}
+		})
+	}
 }
 
 func TestForgetPortraitSurfacesAdapterFailureInsteadOfHalfDelete(t *testing.T) {

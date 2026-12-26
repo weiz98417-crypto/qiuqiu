@@ -1,6 +1,7 @@
 package interaction
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -174,7 +175,7 @@ func validateEvent(event Event) error {
 }
 
 func sameEvent(left, right Event) bool {
-	if left.ID != right.ID || left.Kind != right.Kind || left.SignalID != right.SignalID || left.UserID != right.UserID || left.MatchID != right.MatchID || left.TraceID != right.TraceID || left.DecisionID != right.DecisionID || left.FactRevision != right.FactRevision || left.DeliveryKey != right.DeliveryKey || left.DeliveryState != right.DeliveryState || left.DeliveryReason != right.DeliveryReason || left.MediaType != right.MediaType || left.PlaybackState != right.PlaybackState || left.InputText != right.InputText || left.OutputText != right.OutputText || !reflect.DeepEqual(left.Decision, right.Decision) || !reflect.DeepEqual(left.Presentation, right.Presentation) || !sameTracePayload(left.TracePayload, right.TracePayload) || left.Stale != right.Stale || left.Source != right.Source || !left.ExpiresAt.Equal(right.ExpiresAt) {
+	if left.ID != right.ID || left.Kind != right.Kind || left.SignalID != right.SignalID || left.UserID != right.UserID || left.MatchID != right.MatchID || left.TraceID != right.TraceID || left.DecisionID != right.DecisionID || left.FactRevision != right.FactRevision || left.DeliveryKey != right.DeliveryKey || left.DeliveryState != right.DeliveryState || left.DeliveryReason != right.DeliveryReason || left.MediaType != right.MediaType || left.PlaybackState != right.PlaybackState || left.InputText != right.InputText || left.OutputText != right.OutputText || !sameDecision(left.Decision, right.Decision) || !reflect.DeepEqual(left.Presentation, right.Presentation) || !sameTracePayload(left.TracePayload, right.TracePayload) || left.Stale != right.Stale || left.Source != right.Source || !left.ExpiresAt.Equal(right.ExpiresAt) {
 		return false
 	}
 	if len(left.FactIDs) != len(right.FactIDs) {
@@ -186,6 +187,26 @@ func sameEvent(left, right Event) bool {
 		}
 	}
 	return true
+}
+
+// PostgreSQL JSONB rewrites the whitespace and key order of the RawMessage
+// memory payloads nested in a decision. Compare their JSON values, preserving
+// number precision, so a freshly inserted turn does not conflict with itself.
+func sameDecision(left, right *relationship.Decision) bool {
+	decode := func(value *relationship.Decision) (any, error) {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		decoder := json.NewDecoder(bytes.NewReader(encoded))
+		decoder.UseNumber()
+		var result any
+		err = decoder.Decode(&result)
+		return result, err
+	}
+	leftValue, leftErr := decode(left)
+	rightValue, rightErr := decode(right)
+	return leftErr == nil && rightErr == nil && reflect.DeepEqual(leftValue, rightValue)
 }
 
 func sameTracePayload(left, right json.RawMessage) bool {

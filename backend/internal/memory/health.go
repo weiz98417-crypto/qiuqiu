@@ -31,7 +31,7 @@ func (q *Queue) Health() (degraded bool, backlogDepth int, recentAudit []AuditRo
 	if q == nil {
 		return true, 0, nil
 	}
-	backlogDepth = int(q.backlogPending.Load())
+	backlogDepth = max(0, int(q.backlogPending.Load()))
 	degraded = !q.adapter.Configured() || backlogDepth > 0
 	q.healthMu.Lock()
 	recentAudit = append([]AuditRow(nil), q.auditTail...)

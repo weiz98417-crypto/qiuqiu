@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Breadcrumb, Button, Layout, Menu, Space, Typography, theme as antdTheme } from 'antd';
+import { Breadcrumb, Button, ConfigProvider, Layout, Menu, Space, Typography, theme as antdTheme } from 'antd';
 import { Outlet, Link as RouterLink, useLocation } from 'react-router-dom';
 import { clearToken, logout } from '../api/client';
 import { useOperator } from '../api/operator';
 import PasswordChangeModal from './PasswordChangeModal';
+import './ConsoleLayout.css';
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -14,10 +15,14 @@ const NAV_ITEMS = [
   { key: '/console/citations', label: '引用审计' },
   // 知识策展台（knowledge-curation-console）：条目 DB 化后的运营编辑面。
   { key: '/console/knowledge', label: '知识条目' },
+  { key: '/console/encyclopedia', label: '足球百科' },
+  { key: '/console/evals', label: '评测看板' },
+  { key: '/console/persona', label: '人格与生活池' },
   // 实时运营面之观测流（operations-live-stream）：/ws/ops 只读旁路。
   { key: '/console/live', label: '直播监听' },
   // 指标观测面（operations-metrics-stack）：内嵌 Grafana 运营面板。
   { key: '/console/observation', label: '观测' },
+  { key: '/console/recovery', label: '领域恢复' },
   { key: '/console/operators', label: '运营员' },
 ];
 
@@ -38,12 +43,13 @@ function ConsoleLayout({ onLogout }: { onLogout: () => void }) {
     NAV_ITEMS.find((item) => location.pathname.startsWith(`${item.key}/`))?.key ??
     '/console';
   const onMatchLayer = location.pathname.startsWith('/console/match/');
+  const onDirector = /^\/console\/match\/[^/]+\/director\/?$/.test(location.pathname);
 
   const crumbs: { title: React.ReactNode }[] = [{ title: <RouterLink to="/console">运营台</RouterLink> }];
   if (onMatchLayer) {
     const parts = location.pathname.split('/').filter(Boolean); // console, match, :id, user, :uid
     const matchId = parts[2] ?? '';
-    crumbs.push({ title: <RouterLink to={`/console/match/${matchId}`}>比赛 {matchId}</RouterLink> });
+    crumbs.push({ title: <RouterLink to={`/console/match/${encodeURIComponent(matchId)}/director`}>比赛 {matchId}</RouterLink> });
     if (parts[3] === 'user') {
       crumbs.push({ title: `用户 ${parts[4] ?? ''}` });
     }
@@ -53,7 +59,10 @@ function ConsoleLayout({ onLogout }: { onLogout: () => void }) {
   }
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
+    onDirector ? <ConfigProvider theme={{ inherit: false, algorithm: antdTheme.defaultAlgorithm, token: { colorPrimary: '#315ed1', colorBgBase: '#ffffff', colorTextBase: '#25334b', colorBorder: '#d9e3f3', borderRadius: 8 } }}>
+      <Outlet />
+    </ConfigProvider> :
+    <Layout className="console-workspace" style={{ minHeight: '100vh' }}>
       <Sider width={208} breakpoint="lg" collapsedWidth="0" style={{ borderRight: `1px solid ${antToken.colorBorder}` }}>
         <div style={{ height: 56, display: 'flex', alignItems: 'center', padding: '0 20px' }}>
           <Text strong style={{ fontSize: 16, letterSpacing: 1 }}>
@@ -77,7 +86,7 @@ function ConsoleLayout({ onLogout }: { onLogout: () => void }) {
           ]}
         />
       </Sider>
-      <Layout>
+      <Layout style={{ minWidth: 0 }}>
         <Header
           style={{
             height: 56,
@@ -112,7 +121,7 @@ function ConsoleLayout({ onLogout }: { onLogout: () => void }) {
             </Button>
           </Space>
         </Header>
-        <Content style={{ padding: 24, overflow: 'auto' }}>
+        <Content style={{ padding: 24, minWidth: 0 }}>
           <Outlet />
         </Content>
       </Layout>

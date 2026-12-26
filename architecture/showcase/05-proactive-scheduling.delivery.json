@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "deliver",
+  "type": "workflow",
+  "input": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\archify\\05-proactive-scheduling.json",
+  "output": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\showcase\\05-proactive-scheduling.html",
+  "specification": {
+    "sha256": "0b4d285b5fe006f086412c527748b915a3101400aa0a8c396e64b1f07d762fe7",
+    "bytes": 9346
+  },
+  "artifact": {
+    "sha256": "d7c8198c8edaa9b8bb36c748445bf84f985020bf4fe5c6692e262f66acb9e83a",
+    "bytes": 724735
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  }
+}

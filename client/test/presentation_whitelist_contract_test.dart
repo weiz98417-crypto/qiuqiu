@@ -29,14 +29,15 @@ void main() {
       (presentationMap['expressions'] as Map).cast<String, dynamic>();
   final jsonMotions =
       (presentationMap['motions'] as Map).cast<String, dynamic>();
-  final jsonPhases =
-      (presentationMap['phases'] as Map).cast<String, dynamic>();
+  final jsonPhases = (presentationMap['phases'] as Map).cast<String, dynamic>();
   // 模型 motion 组名（resolveMotionName 的合法落点之一——组名由渲染面挑
   // 组内变体；events/phases 行允许指到组名，如 var_overturn → "confused"
   // 经 motionAliases 落到 idle 组）。
   modelMotionGroups.addAll(motionGroups.keys.cast<String>());
 
-  test('model ships the original 5-group / 9-motion inventory (live2d-motion-revert)', () {
+  test(
+      'model ships the original 5-group / 9-motion inventory (live2d-motion-revert)',
+      () {
     expect(motionGroups.keys, hasLength(5));
     final motionCount = motionGroups.values.fold<int>(
       0,
@@ -142,6 +143,71 @@ void main() {
     expect(plain!.holdLastFrame, isFalse);
   });
 
+  test('presentation execution gate preempts stale commands and releases', () {
+    final gate = PresentationExecutionGate();
+    final first = gate.apply(
+      expression: 'happy',
+      motion: 'hello',
+      speaking: false,
+      holdLastFrame: false,
+      hold: const Duration(milliseconds: 7400),
+    );
+    final second = gate.apply(
+      expression: 'thinking',
+      motion: 'think',
+      speaking: true,
+      holdLastFrame: true,
+      hold: const Duration(milliseconds: 2600),
+    );
+
+    expect(first, isNotNull);
+    expect(second, isNotNull);
+    expect(first!.sequence, lessThan(second!.sequence));
+    expect(gate.accepts(first), isFalse);
+    expect(gate.accepts(second), isTrue);
+
+    gate.preempt();
+    expect(gate.accepts(second), isFalse);
+    gate.dispose();
+    expect(
+      gate.apply(
+        expression: 'idle',
+        motion: 'idle_01',
+        speaking: false,
+        holdLastFrame: false,
+        hold: Duration.zero,
+      ),
+      isNull,
+    );
+  });
+
+  test('presentation command carries the backend hold to both surfaces', () {
+    final presentation = CompanionPresentation.fromReplyData(const {
+      'presentation': {
+        'expression': 'excited',
+        'motion': 'celebrate',
+        'holdMs': 7400,
+        'holdLastFrame': true,
+      },
+    })!;
+    final command = PresentationExecutionGate().apply(
+      expression: presentation.expression,
+      motion: presentation.motion,
+      speaking: false,
+      holdLastFrame: presentation.holdLastFrame,
+      hold: presentation.hold,
+    )!;
+
+    expect(command.toJson(), {
+      'sequence': command.sequence,
+      'expression': 'excited',
+      'motion': 'celebrate',
+      'speaking': false,
+      'holdLastFrame': true,
+      'holdMs': 7400,
+    });
+  });
+
   test('every whitelisted motion resolves into presentation-map.json', () {
     expect(jsonMotions, isNotEmpty);
     expect(jsonExpressions, isNotEmpty);
@@ -172,7 +238,8 @@ void main() {
       expect(
         group,
         isA<List<dynamic>>(),
-        reason: 'motion "${entry.key}" targets unknown group "${entry.value.$1}"',
+        reason:
+            'motion "${entry.key}" targets unknown group "${entry.value.$1}"',
       );
       expect(
         entry.value.$2,
@@ -304,7 +371,8 @@ void main() {
     expect(
       PresentationMap.fallback.events,
       jsonEvents,
-      reason: 'PresentationMap.fallback.events drifted from presentation-map.json',
+      reason:
+          'PresentationMap.fallback.events drifted from presentation-map.json',
     );
     expect(
       map.events,
@@ -336,7 +404,8 @@ void main() {
       );
     });
     // The wake row renders 球球抬头看你: happy face, leaning-in listen pose.
-    expect(map.eventFor(PresentationMap.wakeEventClass), ('happy', 'listen_01'));
+    expect(
+        map.eventFor(PresentationMap.wakeEventClass), ('happy', 'listen_01'));
   });
 }
 

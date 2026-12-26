@@ -29,12 +29,15 @@ import (
 	"qiuqiu/internal/companion"
 	"qiuqiu/internal/config"
 	"qiuqiu/internal/conversation"
+	"qiuqiu/internal/datasource"
 	"qiuqiu/internal/interaction"
 	"qiuqiu/internal/matchstate"
 	"qiuqiu/internal/memory"
 	"qiuqiu/internal/observation"
 	"qiuqiu/internal/operatorauth"
 	"qiuqiu/internal/operatorwrite"
+	"qiuqiu/internal/privacy"
+	"qiuqiu/internal/proactive"
 	"qiuqiu/internal/relationship"
 	"qiuqiu/internal/tts"
 	"qiuqiu/internal/ttssupply"
@@ -61,6 +64,10 @@ type consoleAPI struct {
 	ledger            interaction.Ledger
 	sessions          *conversation.WatchSessionRegistry
 	memories          *memory.Queue
+	reminders         proactive.Store
+	reminderRecovery  *proactive.ReminderRecoveryBus
+	privacy           *privacy.Service
+	sources           *datasource.Manager
 	operators         operatorauth.Directory
 	preferences       talkativenessReader
 	characterSettings *relationship.CharacterSettings
@@ -156,6 +163,7 @@ func handleConsoleAPI(deps consoleAPI) http.HandlerFunc {
 func consoleRoutes(deps consoleAPI) []route {
 	return []route{
 		{method: http.MethodGet, pattern: "/api/console/overview", scope: traceReadScope, handler: deps.handleOverview},
+		{method: http.MethodGet, pattern: "/api/console/ops-events", scope: traceReadScope, handler: deps.handleOpsHistory},
 		// 客户端语音健康遥测（快修 P1 观测面）：聚合计数 + 最近事件,
 		// Operations Observation 纪律——不见用户身份与正文。
 		{method: http.MethodGet, pattern: "/api/console/client-health", scope: traceReadScope, handler: deps.handleClientHealth},
@@ -165,6 +173,15 @@ func consoleRoutes(deps consoleAPI) []route {
 		{method: http.MethodGet, pattern: "/api/console/users/{userId}/portrait", scope: traceReadScope, handler: deps.handleGetPortrait},
 		{method: http.MethodDelete, pattern: "/api/console/users/{userId}/portrait", scope: matchWriteScope, handler: deps.handleDeletePortrait},
 		{method: http.MethodGet, pattern: "/api/console/delivery-interruptions", scope: traceReadScope, handler: deps.handleDeliveryInterruptions},
+		{method: http.MethodGet, pattern: "/api/console/recovery", scope: traceReadScope, handler: deps.handleRecoverySnapshot},
+		{method: http.MethodPost, pattern: "/api/console/recovery/memory-backlog", scope: matchWriteScope, handler: deps.handleRecoverMemoryBacklog},
+		{method: http.MethodPost, pattern: "/api/console/recovery/users/{userId}/memory-backlog/{entryId}", scope: matchWriteScope, handler: deps.handleRecoverBacklogEntry},
+		{method: http.MethodPost, pattern: "/api/console/recovery/users/{userId}/deletion", scope: matchWriteScope, handler: deps.handleRecoverDeletion},
+		{method: http.MethodPost, pattern: "/api/console/recovery/users/{userId}/reflection", scope: matchWriteScope, handler: deps.handleRecoverReflection},
+		{method: http.MethodPost, pattern: "/api/console/recovery/users/{userId}/reminders/{reminderId}", scope: matchWriteScope, handler: deps.handleRecoverReminder},
+		{method: http.MethodPost, pattern: "/api/console/recovery/matches/{matchId}/fact-outbox", scope: matchWriteScope, handler: deps.handleRecoverFactOutbox},
+		{method: http.MethodPost, pattern: "/api/console/recovery/matches/{matchId}/source", scope: matchWriteScope, handler: deps.handleRecoverSource},
+		{method: http.MethodPost, pattern: "/api/console/recovery/matches/{matchId}/auto-broadcast", scope: matchWriteScope, handler: deps.handleRecoverAutoBroadcast},
 		// 运营观测页运行时配置（operations-metrics-stack）：grafanaUrl 空 =
 		// 前端渲染部署指引占位。
 		{method: http.MethodGet, pattern: "/api/console/config", scope: traceReadScope, handler: deps.handleConsoleConfig},
@@ -351,7 +368,20 @@ func (deps consoleAPI) handleOverview(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	degraded, backlogDepth, _ := deps.memories.Health()
+	// The queue's in-process counter starts at zero after restart. Persisted
+	// pending and parked jobs remain unresolved and must stay visible here.
+	backlog, err := deps.memories.BacklogRecoveryStatus(r.Context())
+	if err != nil {
+		http.Error(w, "memory recovery status unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	backlogDepth := backlog.Pending + backlog.Parked
+	degraded, _, _ := deps.memories.Health()
+	if backlog.Available {
+		degraded = backlogDepth > 0
+	} else {
+		degraded = degraded || backlogDepth > 0
+	}
 	health := consoleMemoryHealth{Degraded: degraded, BacklogDepth: backlogDepth, RecentAudit: []operatorAuditRow{}}
 	if deps.operators != nil {
 		if entries, err := deps.operators.RecentAudit(r.Context(), 5); err == nil {
@@ -699,6 +729,113 @@ func (deps consoleAPI) handleDeliveryInterruptions(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, map[string]any{"recent": payload})
 }
 
+func (deps consoleAPI) handleRecoverySnapshot(w http.ResponseWriter, r *http.Request) {
+	backlog := memory.BacklogRecoveryStatus{}
+	if deps.memories != nil {
+		var err error
+		backlog, err = deps.memories.BacklogRecoveryStatus(r.Context())
+		if err != nil {
+			http.Error(w, "memory recovery status unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	memoryDomain := map[string]any{
+		"available":    backlog.Available,
+		"backlogDepth": backlog.Pending + backlog.Parked,
+		"pending":      backlog.Pending,
+		"degraded":     !backlog.Available || backlog.Pending+backlog.Parked > 0,
+		"due":          backlog.Due,
+		"parked":       backlog.Parked,
+		"actions": []map[string]any{{
+			"action":    "retry_due",
+			"retryable": true,
+			"guard":     "user deletion barrier and Memobase health",
+		}},
+	}
+	reminderDomain := map[string]any{
+		"available": deps.reminders != nil,
+		"due":       0,
+		"eligible":  0,
+		"actions": []map[string]any{{
+			"action":    "reconnect_delivery",
+			"retryable": true,
+			"guard":     "pending and within delivery window",
+		}},
+	}
+	if deps.reminders != nil {
+		now := time.Now().UTC()
+		due, err := deps.reminders.DuePending(r.Context(), now)
+		if err != nil {
+			http.Error(w, "reminder recovery status unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		reminderDomain["due"] = len(due)
+		eligible := 0
+		for _, reminder := range due {
+			if proactive.RecoveryEligibility(reminder, now) == proactive.RecoveryEligible {
+				eligible++
+			}
+		}
+		reminderDomain["eligible"] = eligible
+	}
+	domains := map[string]any{
+		"memory_backlog": memoryDomain,
+		"reminder":       reminderDomain,
+		"datasource": map[string]any{
+			"actions": []string{"sources.start"},
+			"guard":   "match source state and source configuration",
+		},
+		"auto_broadcast": map[string]any{
+			"actions": []string{"automation.set"},
+			"guard":   "match automation policy; pause is not source stop",
+		},
+		"match_fact": map[string]any{
+			"actions": []string{"facts.confirm", "facts.reconcile", "events.correct"},
+			"guard":   "fact lifecycle; revoked facts cannot be replayed",
+		},
+	}
+	if err := deps.addRecoveryContext(r.Context(), strings.TrimSpace(r.URL.Query().Get("userId")), strings.TrimSpace(r.URL.Query().Get("matchId")), domains); err != nil {
+		http.Error(w, "domain recovery status unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"domains": domains})
+}
+
+func (deps consoleAPI) handleRecoverMemoryBacklog(w http.ResponseWriter, r *http.Request) {
+	operator, ok := operatorClaims(deps.authz, w, r)
+	if !ok {
+		return
+	}
+	var request struct {
+		Limit int `json:"limit"`
+	}
+	body, err := decodeOperatorJSON(w, r, &request)
+	if err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if request.Limit < 0 || request.Limit > 100 {
+		http.Error(w, "limit must be between 0 and 100", http.StatusBadRequest)
+		return
+	}
+	deps.executeRecoveryWrite(w, r, "recovery:memory_backlog:"+operatorName(operator), "recovery.memory_backlog.retry_due", body, func(callbackCtx context.Context) (operatorwrite.Response, error) {
+		if deps.memories == nil {
+			return operatorwrite.Response{}, operatorError(http.StatusNotImplemented, memory.ErrNotSupported)
+		}
+		recoveryCtx, cancel := context.WithTimeout(callbackCtx, 30*time.Second)
+		defer cancel()
+		result, recoveryErr := deps.memories.RecoverBacklog(recoveryCtx, request.Limit)
+		if recoveryErr != nil {
+			return recoveryFailure(recoveryErr)
+		}
+		return operatorwrite.JSONResponse(http.StatusOK, map[string]any{
+			"domain": "memory_backlog",
+			"action": "retry_due",
+			"result": result,
+		})
+	})
+}
+
 // catalog lists matches from the store (live first); unavailable catalogs
 // degrade to an empty list.
 func (deps consoleAPI) catalog() []matchstate.MatchSummary {
@@ -710,7 +847,14 @@ func (deps consoleAPI) catalog() []matchstate.MatchSummary {
 	if err != nil {
 		return nil
 	}
-	return summaries
+	filtered := make([]matchstate.MatchSummary, 0, len(summaries))
+	for _, s := range summaries {
+		if matchstate.IsLoungeMatch(s.MatchID) {
+			continue
+		}
+		filtered = append(filtered, s)
+	}
+	return filtered
 }
 
 // recentProactive collects the latest proactive turns across matches: traces
@@ -826,33 +970,42 @@ func consoleThreadRow(thread memory.Thread) consoleThread {
 }
 
 // ttsSupplyState 是运营台「语音供给」卡的状态面（tts-supply-switch）：
-// 当前三态、本地腿健康门控快照与回退计数。
+// 当前三态、云端主备供应商（BreezeBlue 小知 / MiMo 备选）、Breeze 计费单位、本地腿健康门控与回退计数。
 type ttsSupplyState struct {
-	Mode            string                 `json:"mode"`
-	Local           tts.LocalProbeSnapshot `json:"local"`
-	LocalSelectable bool                   `json:"localSelectable"`
-	LocalFailures   int64                  `json:"localFailures"`
-	CloudFallbacks  int64                  `json:"cloudFallbacks"`
+	Mode                    string                 `json:"mode"`
+	CloudProvider           string                 `json:"cloudProvider,omitempty"`
+	AvailableCloudProviders []string               `json:"availableCloudProviders,omitempty"`
+	BreezeUsageUnits        int64                  `json:"breezeUsageUnits"`
+	Local                   tts.LocalProbeSnapshot `json:"local"`
+	LocalSelectable         bool                   `json:"localSelectable"`
+	LocalFailures           int64                  `json:"localFailures"`
+	CloudFallbacks          int64                  `json:"cloudFallbacks"`
 }
 
-// handleGetTTSSupply 读当前三态与本地腿健康（门控未过=选项置灰+原因）。
+func (deps consoleAPI) currentTTSSupplyState() ttsSupplyState {
+	return ttsSupplyState{
+		Mode:                    deps.supply.Mode(),
+		CloudProvider:           deps.supply.CloudProvider(),
+		AvailableCloudProviders: deps.supply.AvailableCloudProviders(),
+		BreezeUsageUnits:        deps.supply.BreezeUsageUnits(),
+		Local:                   deps.localProbe.Snapshot(),
+		LocalSelectable:         deps.localProbe.Available(),
+		LocalFailures:           deps.supply.LocalFailures(),
+		CloudFallbacks:          deps.supply.CloudFallbacks(),
+	}
+}
+
+// handleGetTTSSupply 读当前三态、云供应商、Breeze 用量与本地腿健康（门控未过=选项置灰+原因）。
 func (deps consoleAPI) handleGetTTSSupply(w http.ResponseWriter, r *http.Request) {
 	if deps.supply == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "tts supply switch is not wired"})
 		return
 	}
-	writeJSON(w, http.StatusOK, ttsSupplyState{
-		Mode:            deps.supply.Mode(),
-		Local:           deps.localProbe.Snapshot(),
-		LocalSelectable: deps.localProbe.Available(),
-		LocalFailures:   deps.supply.LocalFailures(),
-		CloudFallbacks:  deps.supply.CloudFallbacks(),
-	})
+	writeJSON(w, http.StatusOK, deps.currentTTSSupplyState())
 }
 
-// handlePatchTTSSupply 切换三态：幂等写（Idempotency-Key）+ 写入校验
-// （mode 原值；local/local_first 需健康门通过——409 带原因）+ 持久化 +
-// 运行中即时生效 + 审计落账。
+// handlePatchTTSSupply 切换三态或手动切换云端供应商（BreezeBlue / MiMo）：
+// 幂等写（Idempotency-Key）+ 写入校验 + 持久化 + 运行中即时生效 + 审计落账。
 func (deps consoleAPI) handlePatchTTSSupply(w http.ResponseWriter, r *http.Request) {
 	if deps.supply == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "tts supply switch is not wired"})
@@ -863,7 +1016,8 @@ func (deps consoleAPI) handlePatchTTSSupply(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	body, err := decodeOperatorJSON(w, r, &struct {
-		Mode string `json:"mode"`
+		Mode          string `json:"mode"`
+		CloudProvider string `json:"cloudProvider"`
 	}{})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -871,29 +1025,38 @@ func (deps consoleAPI) handlePatchTTSSupply(w http.ResponseWriter, r *http.Reque
 	}
 	executeOperatorWrite(w, r, deps.writes, "console", "tts_supply.update", body, func(ctx context.Context) (operatorwrite.Response, error) {
 		var request struct {
-			Mode string `json:"mode"`
+			Mode          string `json:"mode"`
+			CloudProvider string `json:"cloudProvider"`
 		}
 		if err := json.Unmarshal(body, &request); err != nil {
 			return operatorwrite.Response{}, operatorError(http.StatusBadRequest, err)
 		}
 		mode := strings.TrimSpace(request.Mode)
-		if !tts.ValidSupplyMode(mode) {
-			return operatorwrite.Response{}, operatorError(http.StatusBadRequest, errors.New("mode must be one of cloud/local/local_first"))
+		cloudProvider := strings.ToLower(strings.TrimSpace(request.CloudProvider))
+		if mode == "" && cloudProvider == "" {
+			return operatorwrite.Response{}, operatorError(http.StatusBadRequest, errors.New("mode or cloudProvider is required"))
 		}
-		if mode != tts.SupplyModeCloud && !deps.localProbe.Available() {
-			return operatorwrite.Response{}, operatorError(http.StatusConflict, fmt.Errorf("local engine is not healthy: %s", deps.localProbe.Snapshot().Reason))
+		var auditParts []string
+		if mode != "" {
+			if !tts.ValidSupplyMode(mode) {
+				return operatorwrite.Response{}, operatorError(http.StatusBadRequest, errors.New("mode must be one of cloud/local/local_first"))
+			}
+			if mode != tts.SupplyModeCloud && !deps.localProbe.Available() {
+				return operatorwrite.Response{}, operatorError(http.StatusConflict, fmt.Errorf("local engine is not healthy: %s", deps.localProbe.Snapshot().Reason))
+			}
+			if err := deps.supplySettings.Save(ctx, mode, operatorName(claims)); err != nil {
+				return operatorwrite.Response{}, operatorError(http.StatusInternalServerError, err)
+			}
+			deps.supply.SetMode(mode)
+			auditParts = append(auditParts, mode)
 		}
-		if err := deps.supplySettings.Save(ctx, mode, operatorName(claims)); err != nil {
-			return operatorwrite.Response{}, operatorError(http.StatusInternalServerError, err)
+		if cloudProvider != "" {
+			if !deps.supply.SetCloudProvider(cloudProvider) {
+				return operatorwrite.Response{}, operatorError(http.StatusBadRequest, fmt.Errorf("cloud provider %q is not configured", cloudProvider))
+			}
+			auditParts = append(auditParts, "cloud:"+cloudProvider)
 		}
-		deps.supply.SetMode(mode)
-		deps.appendAudit(claims, "tts_supply.update", mode)
-		return operatorwrite.JSONResponse(http.StatusOK, ttsSupplyState{
-			Mode:            deps.supply.Mode(),
-			Local:           deps.localProbe.Snapshot(),
-			LocalSelectable: deps.localProbe.Available(),
-			LocalFailures:   deps.supply.LocalFailures(),
-			CloudFallbacks:  deps.supply.CloudFallbacks(),
-		})
+		deps.appendAudit(claims, "tts_supply.update", strings.Join(auditParts, ","))
+		return operatorwrite.JSONResponse(http.StatusOK, deps.currentTTSSupplyState())
 	})
 }

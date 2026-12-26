@@ -112,6 +112,13 @@ export async function login(username: string, password: string): Promise<LoginRe
 
 let refreshInFlight: Promise<boolean> | null = null;
 
+export class SessionRefreshUnavailableError extends Error {
+  constructor() {
+    super('会话续期暂时不可用，请稍后重试');
+    this.name = 'SessionRefreshUnavailableError';
+  }
+}
+
 // refreshSession 用刷新令牌换新令牌对（轮换：旧刷新令牌一次性作废）。
 // 单飞并发：页面重载时多个请求同时 401，只发一次刷新——轮换令牌是一次性
 // 的，第二个并发刷新会拿着已被轮换的旧令牌失败并把整个会话清掉。
@@ -133,17 +140,18 @@ async function doRefreshSession(): Promise<boolean> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken }),
     });
-    if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
       clearRefreshToken();
       clearAccessToken();
       return false;
     }
+    if (!response.ok) throw new SessionRefreshUnavailableError();
     const body = (await response.json()) as LoginResponse;
     accessToken = body.accessToken;
     setRefreshToken(body.refreshToken);
     return true;
   } catch {
-    return false;
+    throw new SessionRefreshUnavailableError();
   }
 }
 
@@ -192,6 +200,7 @@ export interface RequestOptions {
   skipAuthRedirect?: boolean;
   // 内部标记：刷新重试后不再二次刷新。
   retriedAfterRefresh?: boolean;
+  signal?: AbortSignal;
 }
 
 // ---- 写路径传输策略（与 operator.html 的 operatorRequestJSON 同语义）----
@@ -211,6 +220,15 @@ function newIdempotencyKey(): string {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeRequestError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  const normalized = new Error(String(error));
+  if (typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string') {
+    normalized.name = error.name;
+  }
+  return normalized;
 }
 
 // apiError 解析错误体：JSON 的 error 字段优先，409 组装冲突文案。
@@ -267,9 +285,14 @@ async function executeRequest<T>(
 
     let response: Response;
     try {
-      response = await fetch(path, { method, headers, body: bodyJson });
+      response = await fetch(path, {
+        method,
+        headers,
+        body: bodyJson,
+        ...(method === 'GET' && options.signal ? { signal: options.signal } : {}),
+      });
     } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
+      lastError = normalizeRequestError(error);
       if (attempt > 0 || attempts === 1) throw lastError;
       await delay(WRITE_RETRY_DELAY_MS);
       continue;
@@ -379,6 +402,43 @@ export interface DeliveryInterruption {
   traceId: string;
   matchId: string;
   at: string;
+}
+
+export interface RecoveryItem {
+  id?: string | number;
+  status?: string;
+  reasonCode?: string;
+  retryable?: boolean;
+  attempts?: number;
+  nextAttempt?: string;
+  taskId?: string;
+  reminderId?: string;
+  matchId?: string;
+}
+
+export interface RecoveryDomain {
+  available?: boolean;
+  degraded?: boolean;
+  status?: string;
+  phase?: string;
+  reasonCode?: string;
+  attempts?: number;
+  backlogDepth?: number;
+  due?: number;
+  eligible?: number;
+  expired?: number;
+  parked?: number;
+  pending?: number;
+  failed?: number;
+  retryable?: boolean | number;
+  guard?: string;
+  actions?: Array<string | { action: string; retryable?: boolean; guard?: string }>;
+  items?: RecoveryItem[];
+  taskId?: string;
+}
+
+export interface RecoverySnapshot {
+  domains: Record<string, RecoveryDomain>;
 }
 
 export interface OperatorRow {
@@ -519,12 +579,15 @@ export interface MatchClockState {
   running: boolean;
   anchorAt?: string | null;
   version: number;
+  minimumStoppageSeconds?: number;
+  lastOperation?: { action:string;reason?:string;source?:string;operatorId?:string };
 }
 
 export interface VoiceDraftResponse {
   transcript?: string;
   draft?: Record<string, unknown>;
   warnings?: string[];
+  composition?: { actions: import('../director/composer/model').FootballAction[]; outcomes: import('../director/composer/model').Outcome[] };
 }
 
 export interface InteractionEventRow {
@@ -568,21 +631,23 @@ export interface MatchSourceStatus {
 }
 
 export const consoleApi = {
-  overview: () => api<Overview>('/api/console/overview'),
+  overview: (signal?: AbortSignal) => api<Overview>('/api/console/overview', { signal }),
   // 运营台配置（观测页 Grafana 面板地址；未配置项为空串。TraceRead 即可读）。
-  config: () => api<{ grafanaUrl: string }>('/api/console/config'),
-  matchUsers: (matchId: string) =>
-    api<{ users: ConsoleUser[] }>(`/api/console/matches/${encodeURIComponent(matchId)}/users`),
-  matchEvents: (matchId: string) =>
+  config: (signal?: AbortSignal) => api<{ grafanaUrl: string }>('/api/console/config', { signal }),
+  matchUsers: (matchId: string, signal?: AbortSignal) =>
+    api<{ users: ConsoleUser[] }>(`/api/console/matches/${encodeURIComponent(matchId)}/users`, { signal }),
+  matchEvents: (matchId: string, signal?: AbortSignal) =>
     api<{ events: DirectorEventRow[]; conflicts?: DirectorConflict[] }>(
       `/api/matches/${encodeURIComponent(matchId)}/events`,
+      { signal },
     ),
   // ---- 实战导演页（ADR-0011）：请求形状与 operator-control evals 断言一致 ----
-  matchConfig: (matchId: string) =>
-    api<Record<string, unknown>>(`/api/matches/${encodeURIComponent(matchId)}/config`),
-  matchClock: (matchId: string) =>
+  matchConfig: (matchId: string, signal?: AbortSignal) =>
+    api<Record<string, unknown>>(`/api/matches/${encodeURIComponent(matchId)}/config`, { signal }),
+  matchClock: (matchId: string, signal?: AbortSignal) =>
     api<{ clock: MatchClockState; snapshot?: { score?: ScoreLike } }>(
       `/api/matches/${encodeURIComponent(matchId)}/clock`,
+      { signal },
     ),
   patchClock: (matchId: string, command: Record<string, unknown>) =>
     api<{ clock: MatchClockState; snapshot?: { score?: ScoreLike } }>(
@@ -615,26 +680,27 @@ export const consoleApi = {
       `/api/matches/${encodeURIComponent(matchId)}/drafts/voice/publish`,
       { method: 'POST', body },
     ),
-  interaction: (matchId: string, userId: string) => {
+  interaction: (matchId: string, userId: string, signal?: AbortSignal) => {
     const params = new URLSearchParams({ userId, limit: '50' });
     return api<{ events: InteractionEventRow[] }>(
       `/api/matches/${encodeURIComponent(matchId)}/interaction?${params.toString()}`,
+      { signal },
     );
   },
-  threads: (query: { userId?: string; state?: string } = {}) => {
+  threads: (query: { userId?: string; state?: string } = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.userId) params.set('userId', query.userId);
     if (query.state) params.set('state', query.state);
     const qs = params.toString();
-    return api<{ threads: ConsoleThread[] }>(`/api/console/threads${qs ? `?${qs}` : ''}`);
+    return api<{ threads: ConsoleThread[] }>(`/api/console/threads${qs ? `?${qs}` : ''}`, { signal });
   },
   patchThread: (threadId: string, action: 'address' | 'expire') =>
     api<{ thread: ConsoleThread }>(`/api/console/threads/${encodeURIComponent(threadId)}`, {
       method: 'PATCH',
       body: { action },
     }),
-  portrait: (userId: string) =>
-    api<Portrait>(`/api/console/users/${encodeURIComponent(userId)}/portrait`),
+  portrait: (userId: string, signal?: AbortSignal) =>
+    api<Portrait>(`/api/console/users/${encodeURIComponent(userId)}/portrait`, { signal }),
   deletePortraitSlot: (userId: string, topic: string, subTopic: string) => {
     const params = new URLSearchParams({ topic, subTopic });
     return api<Record<string, never>>(
@@ -642,19 +708,62 @@ export const consoleApi = {
       { method: 'DELETE' },
     );
   },
-  deliveryInterruptions: () =>
-    api<{ recent: DeliveryInterruption[] }>('/api/console/delivery-interruptions'),
+  deliveryInterruptions: (signal?: AbortSignal) =>
+    api<{ recent: DeliveryInterruption[] }>('/api/console/delivery-interruptions', { signal }),
+  recovery: (query: { userId?: string; matchId?: string } = {}, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (query.userId) params.set('userId', query.userId);
+    if (query.matchId) params.set('matchId', query.matchId);
+    const suffix = params.toString() ? `?${params.toString()}` : '';
+    return api<RecoverySnapshot>(`/api/console/recovery${suffix}`, { signal });
+  },
+  opsHistory: (signal?: AbortSignal) =>
+    api<{ events: import('./opsStream').OpsEventRow[] }>('/api/console/ops-events?limit=200', { signal }),
+  recoverMemoryBacklog: (limit = 20) =>
+    api<{ domain: string; action: string; result: { requested: number; replayed: number; retryable: number; blocked: number } }>(
+      '/api/console/recovery/memory-backlog',
+      { method: 'POST', body: { limit } },
+    ),
+  recoverBacklogEntry: (userId: string, entryId: string | number) =>
+    api<unknown>(`/api/console/recovery/users/${encodeURIComponent(userId)}/memory-backlog/${encodeURIComponent(String(entryId))}`, {
+      method: 'POST', body: {},
+    }),
+  recoverDeletion: (userId: string) =>
+    api<{ status: string; phase?: string }>(`/api/console/recovery/users/${encodeURIComponent(userId)}/deletion`, {
+      method: 'POST', body: {},
+    }),
+  recoverReflection: (userId: string, taskId: string) =>
+    api<unknown>(`/api/console/recovery/users/${encodeURIComponent(userId)}/reflection`, {
+      method: 'POST', body: { taskId },
+    }),
+  recoverReminder: (userId: string, reminderId: string) =>
+    api<unknown>(`/api/console/recovery/users/${encodeURIComponent(userId)}/reminders/${encodeURIComponent(reminderId)}`, {
+      method: 'POST', body: {},
+    }),
+  recoverFactOutbox: (matchId: string, limit = 20) =>
+    api<unknown>(`/api/console/recovery/matches/${encodeURIComponent(matchId)}/fact-outbox`, {
+      method: 'POST', body: { limit },
+    }),
+  recoverSource: (matchId: string, config: { type: string; fixtureId?: number; expectedDelay?: string }) =>
+    api<unknown>(`/api/console/recovery/matches/${encodeURIComponent(matchId)}/source`, {
+      method: 'POST', body: config,
+    }),
+  recoverAutoBroadcast: (matchId: string) =>
+    api<unknown>(`/api/console/recovery/matches/${encodeURIComponent(matchId)}/auto-broadcast`, {
+      method: 'POST', body: {},
+    }),
   // 既有路由：引用过滤参数由 backend 侧新增。
-  traces: (matchId: string, citationPrefix: string, limit = 50) => {
+  traces: (matchId: string, citationPrefix: string, limit = 50, signal?: AbortSignal) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (citationPrefix) params.set('citation', citationPrefix);
     return api<{ traces: TraceRow[] }>(
       `/api/matches/${encodeURIComponent(matchId)}/traces?${params.toString()}`,
+      { signal },
     );
   },
   // Operators 页（director-only）+ 当前运营员身份。
-  whoami: () => api<WhoAmI>('/api/console/whoami'),
-  operators: () => api<{ operators: OperatorRow[] }>('/api/console/operators'),
+  whoami: (signal?: AbortSignal) => api<WhoAmI>('/api/console/whoami', { signal }),
+  operators: (signal?: AbortSignal) => api<{ operators: OperatorRow[] }>('/api/console/operators', { signal }),
   createOperator: (name: string, role: 'director' | 'auditor') =>
     api<{ operator: OperatorRow; token: string }>('/api/console/operators', {
       method: 'POST',
@@ -665,15 +774,15 @@ export const consoleApi = {
       method: 'DELETE',
     }),
   // 比赛层设置（operator.html #automation/#sources 的迁移动能，Task 2.7）。
-  getAutomation: (matchId: string) =>
-    api<{ policy: AutomationPolicy }>(`/api/matches/${encodeURIComponent(matchId)}/automation`),
+  getAutomation: (matchId: string, signal?: AbortSignal) =>
+    api<{ policy: AutomationPolicy }>(`/api/matches/${encodeURIComponent(matchId)}/automation`, { signal }),
   setAutomation: (matchId: string, policy: AutomationPolicy) =>
     api<{ policy: AutomationPolicy }>(`/api/matches/${encodeURIComponent(matchId)}/automation`, {
       method: 'POST',
       body: policy,
     }),
-  getSources: (matchId: string) =>
-    api<{ status: MatchSourceStatus }>(`/api/matches/${encodeURIComponent(matchId)}/sources`),
+  getSources: (matchId: string, signal?: AbortSignal) =>
+    api<{ status: MatchSourceStatus }>(`/api/matches/${encodeURIComponent(matchId)}/sources`, { signal }),
   startSource: (
     matchId: string,
     config: { type: string; fixtureId?: number; expectedDelay?: string },

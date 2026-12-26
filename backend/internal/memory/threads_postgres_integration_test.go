@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestPostgresThreadStoreIntegration(t *testing.T) {
 	}
 	defer records.Close()
 
-	userID := "pg-thread-user-" + time.Now().UTC().Format("150405")
+	userID := fmt.Sprintf("pg-thread-user-%d", time.Now().UnixNano())
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -80,6 +81,20 @@ func TestPostgresThreadStoreIntegration(t *testing.T) {
 		t.Fatalf("thread expiry audit row missing: %v", err)
 	}
 
+	if err := records.RecordTalkativeness(ctx, userID, "loud"); err != nil {
+		t.Fatalf("RecordTalkativeness: %v", err)
+	}
+	tier, err := records.Talkativeness(ctx, userID)
+	if err != nil || tier != relationship.TalkativenessNormal {
+		t.Fatalf("Talkativeness = %q err=%v, want unknown values normalized to normal", tier, err)
+	}
+	if err := records.RecordTalkativeness(ctx, userID, relationship.TalkativenessActive); err != nil {
+		t.Fatalf("RecordTalkativeness active: %v", err)
+	}
+	if tier, err = records.Talkativeness(ctx, userID); err != nil || tier != relationship.TalkativenessActive {
+		t.Fatalf("Talkativeness = %q err=%v, want the persisted active tier", tier, err)
+	}
+
 	// Privacy lifecycle: a completed tombstone blocks every thread read/write.
 	if err := records.pool.QueryRow(ctx, `
 		INSERT INTO privacy_tombstones (user_id, status) VALUES ($1, 'completed')
@@ -95,19 +110,8 @@ func TestPostgresThreadStoreIntegration(t *testing.T) {
 		t.Fatalf("OpenThreads after deletion = %v, want ErrDataDeleted", err)
 	}
 
-	// Talkativeness preference persists per user and honors the lifecycle.
-	if err := records.RecordTalkativeness(ctx, userID, "loud"); err != nil {
-		t.Fatalf("RecordTalkativeness: %v", err)
-	}
-	tier, err := records.Talkativeness(ctx, userID)
-	if err != nil || tier != relationship.TalkativenessNormal {
-		t.Fatalf("Talkativeness = %q err=%v, want unknown values normalized to normal", tier, err)
-	}
-	if err := records.RecordTalkativeness(ctx, userID, relationship.TalkativenessActive); err != nil {
-		t.Fatalf("RecordTalkativeness active: %v", err)
-	}
-	if tier, err = records.Talkativeness(ctx, userID); err != nil || tier != relationship.TalkativenessActive {
-		t.Fatalf("Talkativeness = %q err=%v, want the persisted active tier", tier, err)
+	if err := records.RecordTalkativeness(ctx, userID, relationship.TalkativenessActive); !errors.Is(err, privacy.ErrDataDeleted) {
+		t.Fatalf("RecordTalkativeness after deletion = %v, want ErrDataDeleted", err)
 	}
 	if _, err := records.Talkativeness(ctx, userID); !errors.Is(err, privacy.ErrDataDeleted) {
 		t.Fatalf("Talkativeness after deletion = %v, want ErrDataDeleted", err)

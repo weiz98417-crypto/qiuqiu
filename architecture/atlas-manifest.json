@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "edition": "2026-10-15",
+  "numbering": "00–11",
+  "current_diagrams": 11,
+  "appendices": 1,
+  "diagrams": [
+    { "number": "00", "title": "系统总览", "slug": "00-system-overview", "type": "architecture", "status": "ready", "question": "用户、运营、球球系统和外部能力如何关联？" },
+    { "number": "01", "title": "陪伴决策与人味运行时", "slug": "01-companion-decision", "type": "architecture", "status": "ready", "question": "一次输入如何变成台词约束、表现计划或静默决定？" },
+    { "number": "02", "title": "技术模块与依赖", "slug": "02-technical-modules", "type": "architecture", "status": "ready", "question": "当前代码中谁负责什么，模块之间怎样依赖？" },
+    { "number": "03", "title": "身份、权限与用户数据生命周期", "slug": "03-identity-data-lifecycle", "type": "architecture", "status": "ready", "question": "谁可以访问或修改哪些数据，删除后如何阻止数据回来？" },
+    { "number": "04", "title": "用户语音时序", "slug": "04-user-voice", "type": "sequence", "status": "ready", "question": "用户说一句话后，步骤何时发生，如何打断旧回合？" },
+    { "number": "05", "title": "主动触发与调度", "slug": "05-proactive-scheduling", "type": "workflow", "status": "ready", "question": "非用户新话轮如何触发回应，何时规划、调度或直接发出？" },
+    { "number": "06", "title": "长期记忆、反思与球友手记", "slug": "06-memory-journal", "type": "workflow", "status": "ready", "question": "记忆从何而来，如何综合、存储、读取和恢复？" },
+    { "number": "07", "title": "当前服务与部署拓扑", "slug": "07-service-deployment", "status": "pending", "question": "哪些是进程或服务，如何连接，数据和依赖放在哪里？" },
+    { "number": "08", "title": "投递状态与回执契约", "slug": "08-delivery-contract", "status": "pending", "question": "发出、展示、播放和过期分别意味着什么？" },
+    { "number": "09", "title": "事实资格与发布恢复", "slug": "09-fact-publication", "status": "pending", "question": "什么可以成为公开事实，修订或发布失败如何处理？" },
+    { "number": "10", "title": "证据、观测与评测", "slug": "10-observability-evaluation", "status": "pending", "question": "如何解释一次决策、定位故障和检验变更？" },
+    { "number": "11", "title": "演进附录", "slug": "11-evolution", "status": "pending", "question": "哪些能力仍待验证或实现，满足什么条件才能切换？" }
+  ]
+}

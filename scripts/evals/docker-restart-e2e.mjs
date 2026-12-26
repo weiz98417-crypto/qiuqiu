@@ -112,8 +112,8 @@ async function waitForHealth(timeoutMs) {
   let lastError = 'service unavailable';
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`${baseUrl}/health`);
-      if (response.ok && (await response.text()).trim() === 'ok') return;
+      const response = await fetch(`${baseUrl}/ready`);
+      if (response.ok) return;
       lastError = `health returned ${response.status}`;
     } catch (error) {
       lastError = error.message;

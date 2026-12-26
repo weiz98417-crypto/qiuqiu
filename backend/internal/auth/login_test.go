@@ -33,7 +33,7 @@ func TestLoginUpgradesAnonymousInPlace(t *testing.T) {
 	manager := newLoginTestManager(t)
 	anonymous := mustAnonymous(t, manager, "dev_1")
 
-	session, err := manager.Login(context.Background(), anonymous.Claims, "Fan@Example.COM ", "password123")
+	session, err := manager.Register(context.Background(), anonymous.Claims, "Fan@Example.COM ", "password123")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestLoginSessionAuthenticates(t *testing.T) {
 	manager := newLoginTestManager(t)
 	anonymous := mustAnonymous(t, manager, "dev_1")
 
-	session, err := manager.Login(context.Background(), anonymous.Claims, "fan@example.com", "password123")
+	session, err := manager.Register(context.Background(), anonymous.Claims, "fan@example.com", "password123")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestLoginSessionAuthenticates(t *testing.T) {
 func TestLoginAgainSameAccount(t *testing.T) {
 	manager := newLoginTestManager(t)
 	anonymous := mustAnonymous(t, manager, "dev_1")
-	first, err := manager.Login(context.Background(), anonymous.Claims, "fan@example.com", "password123")
+	first, err := manager.Register(context.Background(), anonymous.Claims, "fan@example.com", "password123")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestLoginAgainSameAccount(t *testing.T) {
 func TestLoginSwitchesToExistingAccount(t *testing.T) {
 	manager := newLoginTestManager(t)
 	owner := mustAnonymous(t, manager, "dev_owner")
-	if _, err := manager.Login(context.Background(), owner.Claims, "fan@example.com", "password123"); err != nil {
+	if _, err := manager.Register(context.Background(), owner.Claims, "fan@example.com", "password123"); err != nil {
 		t.Fatalf("owner Login: %v", err)
 	}
 
@@ -107,7 +107,7 @@ func TestLoginSwitchesToExistingAccount(t *testing.T) {
 func TestLoginRejectsWrongPassword(t *testing.T) {
 	manager := newLoginTestManager(t)
 	owner := mustAnonymous(t, manager, "dev_owner")
-	if _, err := manager.Login(context.Background(), owner.Claims, "fan@example.com", "password123"); err != nil {
+	if _, err := manager.Register(context.Background(), owner.Claims, "fan@example.com", "password123"); err != nil {
 		t.Fatalf("owner Login: %v", err)
 	}
 
@@ -122,7 +122,7 @@ func TestLoginRejectsWrongPassword(t *testing.T) {
 func TestLogoutReturnsToSameAnonymousIdentity(t *testing.T) {
 	manager := newLoginTestManager(t)
 	anonymous := mustAnonymous(t, manager, "dev_1")
-	session, err := manager.Login(context.Background(), anonymous.Claims, "fan@example.com", "password123")
+	session, err := manager.Register(context.Background(), anonymous.Claims, "fan@example.com", "password123")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestLogoutReturnsToSameAnonymousIdentity(t *testing.T) {
 func TestLogoutRevokesSession(t *testing.T) {
 	manager := newLoginTestManager(t)
 	anonymous := mustAnonymous(t, manager, "dev_1")
-	session, err := manager.Login(context.Background(), anonymous.Claims, "fan@example.com", "password123")
+	session, err := manager.Register(context.Background(), anonymous.Claims, "fan@example.com", "password123")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}

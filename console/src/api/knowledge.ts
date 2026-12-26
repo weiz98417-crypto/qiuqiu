@@ -68,7 +68,7 @@ export interface KnowledgeCreate extends KnowledgeUpdate {
 }
 
 export const knowledgeApi = {
-  list: (query: KnowledgeQuery = {}) => {
+  list: (query: KnowledgeQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.q) params.set('q', query.q);
     if (query.status) params.set('status', query.status);
@@ -76,10 +76,10 @@ export const knowledgeApi = {
     if (query.page) params.set('page', String(query.page));
     if (query.pageSize) params.set('pageSize', String(query.pageSize));
     const qs = params.toString();
-    return api<KnowledgeList>(`/api/console/knowledge${qs ? `?${qs}` : ''}`);
+    return api<KnowledgeList>(`/api/console/knowledge${qs ? `?${qs}` : ''}`, { signal });
   },
-  get: (id: string) =>
-    api<{ entry: KnowledgeEntry }>(`/api/console/knowledge/${encodeURIComponent(id)}`),
+  get: (id: string, signal?: AbortSignal) =>
+    api<{ entry: KnowledgeEntry }>(`/api/console/knowledge/${encodeURIComponent(id)}`, { signal }),
   update: (id: string, payload: KnowledgeUpdate) =>
     api<{ entry: KnowledgeEntry }>(`/api/console/knowledge/${encodeURIComponent(id)}`, {
       method: 'PUT',

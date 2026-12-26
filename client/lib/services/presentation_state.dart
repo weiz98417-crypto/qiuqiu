@@ -260,11 +260,79 @@ class CompanionPresentation {
       hold: Duration(milliseconds: holdMs.clamp(0, 10000)),
       returnMode: returnMode,
       holdLastFrame: presentation['holdLastFrame'] == true,
-      valence:
-          affect is Map ? (affect['valence'] as num?)?.toDouble() : null,
-      arousal:
-          affect is Map ? (affect['arousal'] as num?)?.toDouble() : null,
+      valence: affect is Map ? (affect['valence'] as num?)?.toDouble() : null,
+      arousal: affect is Map ? (affect['arousal'] as num?)?.toDouble() : null,
     );
+  }
+}
+
+class PresentationCommand {
+  final int sequence;
+  final String expression;
+  final String? motion;
+  final bool speaking;
+  final bool holdLastFrame;
+  final Duration hold;
+
+  const PresentationCommand({
+    required this.sequence,
+    required this.expression,
+    required this.motion,
+    required this.speaking,
+    required this.holdLastFrame,
+    required this.hold,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'sequence': sequence,
+        'expression': expression,
+        'motion': motion,
+        'speaking': speaking,
+        'holdLastFrame': holdLastFrame,
+        'holdMs': hold.inMilliseconds,
+      };
+}
+
+class PresentationExecutionGate {
+  int _nextSequence = 0;
+  PresentationCommand? _current;
+  bool _disposed = false;
+
+  PresentationCommand? apply({
+    required String expression,
+    required String? motion,
+    required bool speaking,
+    required bool holdLastFrame,
+    required Duration hold,
+  }) {
+    if (_disposed) return null;
+    final command = PresentationCommand(
+      sequence: ++_nextSequence,
+      expression: expression,
+      motion: motion,
+      speaking: speaking,
+      holdLastFrame: holdLastFrame,
+      hold: hold,
+    );
+    _current = command;
+    return command;
+  }
+
+  bool accepts(PresentationCommand command) {
+    return !_disposed && identical(_current, command);
+  }
+
+  void preempt() {
+    if (_disposed) return;
+    _nextSequence++;
+    _current = null;
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _nextSequence++;
+    _current = null;
   }
 }
 
@@ -474,7 +542,8 @@ class PresentationMap {
             ((entry.value as Map)['holdLastFrame'] is List) &&
             ((entry.value as Map)['holdLastFrame'] as List).isNotEmpty)
           entry.key.toString(): [
-            for (final quadrant in (entry.value as Map)['holdLastFrame'] as List)
+            for (final quadrant
+                in (entry.value as Map)['holdLastFrame'] as List)
               if (quadrant is String) quadrant,
           ],
     });
@@ -494,8 +563,7 @@ Future<PresentationMap> loadPresentationMap() async {
   PresentationMap parsed;
   try {
     final raw = await rootBundle.loadString(PresentationMap.assetPath);
-    parsed =
-        PresentationMap.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    parsed = PresentationMap.fromJson(jsonDecode(raw) as Map<String, dynamic>);
   } catch (_) {
     parsed = PresentationMap.fallback;
   }

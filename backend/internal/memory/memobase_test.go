@@ -53,13 +53,13 @@ func stubMemobaseServer(respond func(recordedRequest) (int, []byte)) (*httptest.
 func TestMemobaseObserveCreatesUserInsertsBlobAndFlushSucceeds(t *testing.T) {
 	server, requestsFn := stubMemobaseServer(func(r recordedRequest) (int, []byte) {
 		switch {
-		case r.method == http.MethodGet && r.path == "/api/v1/users/qiuqiu-user-1":
+		case r.method == http.MethodGet && r.path == "/api/v1/users/5fcee105-a1c2-5633-a2c2-2be401805e84":
 			return http.StatusNotFound, []byte(`{"errno":2003,"errmsg":"user not found"}`)
 		case r.method == http.MethodPost && r.path == "/api/v1/users":
 			return http.StatusOK, memobaseOK(`"user-1"`)
-		case r.method == http.MethodPost && strings.HasPrefix(r.path, "/api/v1/blobs/insert/qiuqiu-user-1"):
+		case r.method == http.MethodPost && strings.HasPrefix(r.path, "/api/v1/blobs/insert/5fcee105-a1c2-5633-a2c2-2be401805e84"):
 			return http.StatusOK, memobaseOK(`"blob-1"`)
-		case r.method == http.MethodPost && r.path == "/api/v1/users/buffer/qiuqiu-user-1/chat":
+		case r.method == http.MethodPost && r.path == "/api/v1/users/buffer/5fcee105-a1c2-5633-a2c2-2be401805e84/chat":
 			return http.StatusOK, memobaseOK(`null`)
 		default:
 			return http.StatusOK, memobaseOK(`null`)
@@ -95,7 +95,7 @@ func TestMemobaseObserveCreatesUserInsertsBlobAndFlushSucceeds(t *testing.T) {
 	if err := json.Unmarshal(requests[1].body, &createBody); err != nil {
 		t.Fatalf("decode create body: %v", err)
 	}
-	if createBody["id"] != "qiuqiu-user-1" {
+	if createBody["id"] != "5fcee105-a1c2-5633-a2c2-2be401805e84" {
 		t.Fatalf("create user id = %v, want namespaced user id", createBody["id"])
 	}
 	if requests[2].query.Get("wait_process") != "false" {
@@ -120,7 +120,7 @@ func TestMemobaseObserveCreatesUserInsertsBlobAndFlushSucceeds(t *testing.T) {
 	if insertBody.Fields["kind"] != string(MomentUserFact) {
 		t.Fatalf("fields.kind = %v, want %s", insertBody.Fields["kind"], MomentUserFact)
 	}
-	if requests[3].path != "/api/v1/users/buffer/qiuqiu-user-1/chat" || requests[3].query.Get("wait_process") != "true" {
+	if requests[3].path != "/api/v1/users/buffer/5fcee105-a1c2-5633-a2c2-2be401805e84/chat" || requests[3].query.Get("wait_process") != "true" {
 		t.Fatalf("flush request = %s%s, want buffered chat flush with wait_process", requests[3].path, requests[3].query.Encode())
 	}
 }
@@ -247,6 +247,30 @@ func TestMemobaseUnconfiguredAdapterDegradesImmediately(t *testing.T) {
 	}
 	if _, err := adapter.Threads(context.Background(), "user-1"); !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("Threads = %v, want ErrNotSupported until the C2 store lands", err)
+	}
+}
+
+func TestMemobasePortraitRecoversAfterTemporaryProviderFailure(t *testing.T) {
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	server, _ := stubMemobaseServer(func(request recordedRequest) (int, []byte) {
+		if strings.HasPrefix(request.path, "/api/v1/users/profile/") {
+			if unavailable.Load() {
+				return http.StatusServiceUnavailable, []byte(`{}`)
+			}
+			return http.StatusOK, memobaseOK(`{"profiles":[{"content":"皇马","attributes":{"topic":"basic_info","sub_topic":"favorite_team"}}]}`)
+		}
+		return http.StatusOK, memobaseOK(`{}`)
+	})
+	defer server.Close()
+	adapter := NewMemobase(MemobaseConfig{BaseURL: server.URL, Token: "test-token"})
+	if _, err := adapter.Portrait(context.Background(), "user-1"); err == nil || !adapter.Degraded() {
+		t.Fatalf("provider failure did not degrade: %v", err)
+	}
+	unavailable.Store(false)
+	portrait, err := adapter.Portrait(context.Background(), "user-1")
+	if err != nil || len(portrait.Entries) != 1 || portrait.Entries[0].Content != "皇马" || adapter.Degraded() {
+		t.Fatalf("portrait did not recover: portrait=%+v err=%v degraded=%v", portrait, err, adapter.Degraded())
 	}
 }
 

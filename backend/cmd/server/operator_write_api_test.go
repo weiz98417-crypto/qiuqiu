@@ -4,12 +4,15 @@ import "testing"
 
 func TestOperatorWriteAtomicity(t *testing.T) {
 	atomicOperations := []string{
+		"compositions.publish",
+		"match.clock",
 		"events.create",
 		"events.correct",
 		"facts.confirm",
 		"facts.revoke",
 		"facts.reconcile",
 		"conflicts.resolve",
+		"recovery.fact_outbox.retry",
 	}
 	for _, operation := range atomicOperations {
 		if !operatorWriteIsAtomic(operation) {

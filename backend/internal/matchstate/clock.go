@@ -1,6 +1,8 @@
 package matchstate
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -16,23 +18,49 @@ const (
 )
 
 type MatchClock struct {
-	MatchID        string     `json:"matchId"`
-	Period         string     `json:"period"`
-	ElapsedSeconds int        `json:"elapsedSeconds"`
-	Running        bool       `json:"running"`
-	AnchorAt       *time.Time `json:"anchorAt,omitempty"`
-	Source         string     `json:"source"`
-	Version        int64      `json:"version"`
-	UpdatedAt      time.Time  `json:"updatedAt"`
+	MinimumStoppageSeconds *int            `json:"minimumStoppageSeconds,omitempty"`
+	LastOperation          *ClockOperation `json:"lastOperation,omitempty"`
+	MatchID                string          `json:"matchId"`
+	Period                 string          `json:"period"`
+	ElapsedSeconds         int             `json:"elapsedSeconds"`
+	Running                bool            `json:"running"`
+	AnchorAt               *time.Time      `json:"anchorAt,omitempty"`
+	Source                 string          `json:"source"`
+	Version                int64           `json:"version"`
+	UpdatedAt              time.Time       `json:"updatedAt"`
 }
 
 type ClockCommand struct {
-	Action          string `json:"action"`
-	Period          string `json:"period,omitempty"`
-	ElapsedSeconds  *int   `json:"elapsedSeconds,omitempty"`
-	DeltaSeconds    *int   `json:"deltaSeconds,omitempty"`
-	ExpectedVersion int64  `json:"expectedVersion"`
-	Source          string `json:"source,omitempty"`
+	CommandID              string `json:"commandId,omitempty"`
+	OperatorID             string `json:"operatorId,omitempty"`
+	Reason                 string `json:"reason,omitempty"`
+	Reference              string `json:"reference,omitempty"`
+	MinimumStoppageSeconds *int   `json:"minimumStoppageSeconds,omitempty"`
+	Action                 string `json:"action"`
+	Period                 string `json:"period,omitempty"`
+	ElapsedSeconds         *int   `json:"elapsedSeconds,omitempty"`
+	DeltaSeconds           *int   `json:"deltaSeconds,omitempty"`
+	ExpectedVersion        int64  `json:"expectedVersion"`
+	Source                 string `json:"source,omitempty"`
+}
+
+type ClockOperation struct {
+	Version                int64     `json:"version"`
+	FactID                 string    `json:"factId,omitempty"`
+	CommandID              string    `json:"commandId"`
+	OperatorID             string    `json:"operatorId"`
+	Action                 string    `json:"action"`
+	BeforePeriod           string    `json:"beforePeriod"`
+	BeforeSeconds          int       `json:"beforeSeconds"`
+	AfterPeriod            string    `json:"afterPeriod"`
+	AfterSeconds           int       `json:"afterSeconds"`
+	BeforeRunning          bool      `json:"beforeRunning"`
+	AfterRunning           bool      `json:"afterRunning"`
+	MinimumStoppageSeconds *int      `json:"minimumStoppageSeconds,omitempty"`
+	Source                 string    `json:"source"`
+	Reference              string    `json:"reference,omitempty"`
+	Reason                 string    `json:"reason"`
+	At                     time.Time `json:"at"`
 }
 
 type ClockRepository interface {
@@ -90,7 +118,7 @@ func applyClockCommand(current MatchClock, command ClockCommand, now time.Time) 
 	}
 
 	switch strings.ToLower(strings.TrimSpace(command.Action)) {
-	case ClockActionStart:
+	case ClockActionStart, "continue":
 		if current.Running && current.Period != "pre_match" && command.Period == "" && command.ElapsedSeconds == nil {
 			return current, nil
 		}
@@ -99,6 +127,50 @@ func applyClockCommand(current MatchClock, command ClockCommand, now time.Time) 
 		}
 		next.Running = true
 		next.AnchorAt = timePointer(now)
+	case "apply_stage":
+		if command.Period == "" {
+			return MatchClock{}, fmt.Errorf("%w: stage is required", ErrInvalid)
+		}
+		if next.Period == current.Period && command.ElapsedSeconds == nil {
+			return current, nil
+		}
+		next.MinimumStoppageSeconds = nil
+		switch next.Period {
+		case "first_half":
+			next.ElapsedSeconds = 0
+			next.Running = true
+		case "second_half":
+			next.ElapsedSeconds = 45 * 60
+			next.Running = true
+		case "extra_time", "extra_time_first_half":
+			next.ElapsedSeconds = 90 * 60
+			next.Running = true
+		case "extra_time_second_half":
+			next.ElapsedSeconds = 105 * 60
+			next.Running = true
+		case "pre_match":
+			next.ElapsedSeconds = 0
+			next.Running = false
+		default:
+			next.Running = false
+		}
+		if command.ElapsedSeconds != nil {
+			next.ElapsedSeconds = *command.ElapsedSeconds
+		}
+		if next.Running {
+			next.AnchorAt = timePointer(now)
+		} else {
+			next.AnchorAt = nil
+		}
+	case "announce_stoppage":
+		if command.MinimumStoppageSeconds == nil || *command.MinimumStoppageSeconds < 0 || *command.MinimumStoppageSeconds > 3600 {
+			return MatchClock{}, fmt.Errorf("%w: stoppage time must be 0–3600 seconds", ErrInvalid)
+		}
+		minimum := *command.MinimumStoppageSeconds
+		next.MinimumStoppageSeconds = &minimum
+		if next.Running {
+			next.AnchorAt = timePointer(now)
+		}
 	case ClockActionPause:
 		if !current.Running && command.Period == "" && command.ElapsedSeconds == nil {
 			return current, nil
@@ -132,7 +204,11 @@ func applyClockCommand(current MatchClock, command ClockCommand, now time.Time) 
 	}
 
 	next.Source = defaultString(strings.TrimSpace(command.Source), "operator")
+	if next.Running && !runningClockPeriod(next.Period) {
+		return MatchClock{}, fmt.Errorf("%w: 休息、赛前、赛后和点球大战不能启动比赛钟", ErrInvalid)
+	}
 	next.Version = current.Version + 1
+	next.LastOperation = &ClockOperation{Version: next.Version, CommandID: command.CommandID, OperatorID: command.OperatorID, Action: command.Action, BeforePeriod: current.Period, BeforeSeconds: current.elapsedAt(now), AfterPeriod: next.Period, AfterSeconds: next.ElapsedSeconds, BeforeRunning: current.Running, AfterRunning: next.Running, MinimumStoppageSeconds: next.MinimumStoppageSeconds, Source: next.Source, Reference: command.Reference, Reason: command.Reason, At: now}
 	next.UpdatedAt = now
 	return next, nil
 }
@@ -158,6 +234,38 @@ func (clock MatchClock) CurrentElapsed(now time.Time) int {
 	return clock.elapsedAt(now)
 }
 
+func (clock MatchClock) ActualStoppage(now time.Time) int {
+	end := clockPeriodEnd(clock.Period)
+	if end == 0 || clock.elapsedAt(now) <= end {
+		return 0
+	}
+	return clock.elapsedAt(now) - end
+}
+
+// StoppageDisplay distinguishes the phase's actual overrun from the referee's
+// announced minimum. Reaching either boundary never stops the running clock.
+func (clock MatchClock) StoppageDisplay(now time.Time) string {
+	if extra := clock.ActualStoppage(now); extra > 0 {
+		return fmt.Sprintf("%d+%02d:%02d", clockPeriodEnd(clock.Period)/60, extra/60, extra%60)
+	}
+	return clock.displayAt(now)
+}
+
+func clockPeriodEnd(period string) int {
+	switch period {
+	case "first_half":
+		return 45 * 60
+	case "second_half":
+		return 90 * 60
+	case "extra_time", "extra_time_first_half":
+		return 105 * 60
+	case "extra_time_second_half":
+		return 120 * 60
+	default:
+		return 0
+	}
+}
+
 func (clock MatchClock) displayAt(now time.Time) string {
 	elapsed := clock.elapsedAt(now)
 	return fmt.Sprintf("%02d:%02d", elapsed/60, elapsed%60)
@@ -165,14 +273,28 @@ func (clock MatchClock) displayAt(now time.Time) string {
 
 func validClockPeriod(period string) bool {
 	switch period {
-	case "pre_match", "first_half", "halftime", "second_half", "extra_time", "fulltime":
+	case "pre_match", "first_half", "halftime", "second_half", "extra_time", "fulltime", "pre_extra_time", "extra_time_first_half", "extra_time_halftime", "extra_time_second_half", "pre_shootout", "shootout":
 		return true
 	default:
 		return false
 	}
 }
 
+func runningClockPeriod(period string) bool {
+	return includes([]string{"first_half", "second_half", "extra_time", "extra_time_first_half", "extra_time_second_half"}, period)
+}
+
 func timePointer(value time.Time) *time.Time {
 	value = value.UTC()
 	return &value
+}
+
+type clockReceipt struct {
+	Hash  string
+	Clock MatchClock
+}
+
+func clockCommandHash(c ClockCommand) string {
+	b, _ := json.Marshal(c)
+	return fmt.Sprintf("%x", sha256.Sum256(b))
 }

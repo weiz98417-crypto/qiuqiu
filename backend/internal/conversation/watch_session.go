@@ -178,6 +178,22 @@ func (r *WatchSessionRegistry) Close() {
 	}
 }
 
+func (r *WatchSessionRegistry) ForgetUser(userID string) {
+	r.mu.Lock()
+	sessions := []*WatchSession{}
+	for key, session := range r.sessions {
+		if session.UserID == userID {
+			sessions = append(sessions, session)
+			delete(r.sessions, key)
+			delete(r.ledgers, key)
+		}
+	}
+	r.mu.Unlock()
+	for _, session := range sessions {
+		session.Close()
+	}
+}
+
 func (r *WatchSessionRegistry) Bind(session *WatchSession, userID, matchID string) *WatchSession {
 	if r == nil || session == nil || userID == "" || matchID == "" {
 		return session

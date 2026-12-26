@@ -199,7 +199,7 @@ func TestPortraitAPIForwardsMutationsToMemobase(t *testing.T) {
 		`{"topic":"basic_info","subTopic":"favorite_team","content":"巴萨","entryId":"prof-team"}`, token); got.Code != http.StatusOK {
 		t.Fatalf("PATCH = %d body=%s", got.Code, got.Body.String())
 	}
-	puts := stub.requestsContaining("PUT /api/v1/users/profile/qiuqiu-")
+	puts := stub.requestsContaining("PUT /api/v1/users/profile/")
 	if len(puts) == 0 {
 		t.Fatalf("requests = %v, want the forwarded profile PUT", stub.requests)
 	}

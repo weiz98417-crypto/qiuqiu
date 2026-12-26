@@ -2,6 +2,21 @@
   "clock": {
     "anchorAt": "<TS>",
     "elapsedSeconds": 735,
+    "lastOperation": {
+      "action": "start",
+      "afterPeriod": "first_half",
+      "afterRunning": true,
+      "afterSeconds": 735,
+      "at": "<TS>",
+      "beforePeriod": "first_half",
+      "beforeRunning": false,
+      "beforeSeconds": 735,
+      "commandId": "",
+      "operatorId": "operator:阿琴",
+      "reason": "",
+      "source": "operator",
+      "version": 2
+    },
     "matchId": "m1",
     "period": "first_half",
     "running": true,
@@ -70,6 +85,21 @@
     "matchClock": {
       "anchorAt": "<TS>",
       "elapsedSeconds": 735,
+      "lastOperation": {
+        "action": "start",
+        "afterPeriod": "first_half",
+        "afterRunning": true,
+        "afterSeconds": 735,
+        "at": "<TS>",
+        "beforePeriod": "first_half",
+        "beforeRunning": false,
+        "beforeSeconds": 735,
+        "commandId": "",
+        "operatorId": "operator:阿琴",
+        "reason": "",
+        "source": "operator",
+        "version": 2
+      },
       "matchId": "m1",
       "period": "first_half",
       "running": true,
@@ -132,6 +162,10 @@
     "score": {
       "away": 0,
       "home": 1
+    },
+    "shootoutScore": {
+      "away": 0,
+      "home": 0
     }
   }
 }

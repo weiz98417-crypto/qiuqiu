@@ -23,11 +23,13 @@ type FactLedgerRepository interface {
 }
 
 type FactLedgerProjectInput struct {
-	MatchID string
-	Events  []MatchEvent
-	Config  MatchConfig
-	Clock   MatchClock
-	Now     time.Time
+	// MatchFactVersion includes process-only publications that have no fact row.
+	MatchFactVersion int64
+	MatchID          string
+	Events           []MatchEvent
+	Config           MatchConfig
+	Clock            MatchClock
+	Now              time.Time
 }
 
 type FactLedgerProjection struct {
@@ -108,7 +110,7 @@ func (FactLedgerEngine) Replay(input FactLedgerProjectInput, uptoSequence int64)
 	goals := make(map[string]projectedGoal)
 	goalAliases := make(map[string]string)
 	for _, event := range events {
-		if event.EventType != "goal" {
+		if event.FormalOutcome != nil || event.EventType != "goal" {
 			continue
 		}
 		canonicalID := strings.TrimSpace(event.FactID)
@@ -149,62 +151,92 @@ func (FactLedgerEngine) Replay(input FactLedgerProjectInput, uptoSequence int64)
 	cancelledGoals := make(map[string]struct{})
 	for _, event := range events {
 		if !IsPublicFact(event) {
+			if event.Status == "active" && event.FactStatus == FactStatusRevoked && event.FormalOutcome != nil && event.FormalOutcome.Goal != nil && event.FormalOutcome.Goal.CalibrationFactID != "" {
+				if err := changeTeamScore(&snapshot.Score, event.TeamID, -1); err != nil {
+					return FactLedgerProjection{}, err
+				}
+			}
 			continue
 		}
 		projected := event
-		switch event.EventType {
-		case "goal":
-			canonicalID := goalAliases[event.ID]
-			if canonicalID == "" {
-				canonicalID = goalAliases[event.FactID]
-			}
-			goal := goals[canonicalID]
-			if goal.state != projectedGoalPending {
-				return FactLedgerProjection{}, fmt.Errorf("%w: goal %q appears more than once in the replay order", ErrInvalid, canonicalID)
-			}
-			if err := changeTeamScore(&snapshot.Score, event.TeamID, 1); err != nil {
-				return FactLedgerProjection{}, err
-			}
-			goal.teamID = event.TeamID
-			goal.state = projectedGoalActive
-			goals[canonicalID] = goal
-		case "goal_cancelled":
-			reference := strings.TrimSpace(event.RevisionOf)
-			canonicalID, ok := goalAliases[reference]
-			if !ok {
-				return FactLedgerProjection{}, fmt.Errorf("%w: goal cancellation references an unknown public goal", ErrInvalid)
-			}
-			if _, duplicate := cancelledGoals[canonicalID]; duplicate {
-				return FactLedgerProjection{}, fmt.Errorf("%w: goal %q is cancelled more than once", ErrInvalid, reference)
-			}
-			goal := goals[canonicalID]
-			switch goal.state {
-			case projectedGoalActive:
-				if err := changeTeamScore(&snapshot.Score, goal.teamID, -1); err != nil {
+		if event.FormalOutcome != nil {
+			o := event.FormalOutcome
+			if o.Kind == "goal" && o.Goal != nil {
+				delta := 0
+				if o.Ruling == "valid" {
+					delta = 1
+				}
+				if o.Goal.CalibrationFactID != "" {
+					delta--
+				}
+				if err := changeTeamScore(&snapshot.Score, o.TeamID, delta); err != nil {
 					return FactLedgerProjection{}, err
 				}
-				goal.state = projectedGoalCancelled
+			}
+			if o.Kind == "score_calibration" && o.Calibration != nil && o.Ruling == "valid" {
+				snapshot.Score.Home += o.Calibration.After.Home - o.Calibration.Before.Home
+				snapshot.Score.Away += o.Calibration.After.Away - o.Calibration.Before.Away
+			}
+			if o.Kind == "shootout_kick" && o.ShootoutKick != nil && o.Ruling == "valid" && o.ShootoutKick.Result == "scored" {
+				if err := changeTeamScore(&snapshot.ShootoutScore, o.TeamID, 1); err != nil {
+					return FactLedgerProjection{}, err
+				}
+			}
+		} else {
+			switch event.EventType {
+			case "goal":
+				canonicalID := goalAliases[event.ID]
+				if canonicalID == "" {
+					canonicalID = goalAliases[event.FactID]
+				}
+				goal := goals[canonicalID]
+				if goal.state != projectedGoalPending {
+					return FactLedgerProjection{}, fmt.Errorf("%w: goal %q appears more than once in the replay order", ErrInvalid, canonicalID)
+				}
+				if err := changeTeamScore(&snapshot.Score, event.TeamID, 1); err != nil {
+					return FactLedgerProjection{}, err
+				}
+				goal.teamID = event.TeamID
+				goal.state = projectedGoalActive
 				goals[canonicalID] = goal
-			case projectedGoalRevoked:
-			case projectedGoalUnavailable:
-				return FactLedgerProjection{}, fmt.Errorf("%w: goal cancellation references a goal that was never public", ErrInvalid)
-			case projectedGoalCheckpointed:
-				return FactLedgerProjection{}, fmt.Errorf("%w: goal %q is earlier than the latest score correction", ErrInvalid, reference)
-			case projectedGoalPending:
-				return FactLedgerProjection{}, fmt.Errorf("%w: goal cancellation appears before goal %q", ErrInvalid, reference)
-			default:
-				return FactLedgerProjection{}, fmt.Errorf("%w: goal %q cannot be cancelled from state %q", ErrInvalid, reference, goal.state)
-			}
-			cancelledGoals[canonicalID] = struct{}{}
-		case "score_correction":
-			if event.Score.Home < 0 || event.Score.Away < 0 {
-				return FactLedgerProjection{}, fmt.Errorf("%w: score correction cannot produce a negative score", ErrInvalid)
-			}
-			snapshot.Score = event.Score
-			for canonicalID, goal := range goals {
-				if goal.state == projectedGoalActive {
-					goal.state = projectedGoalCheckpointed
+			case "goal_cancelled":
+				reference := strings.TrimSpace(event.RevisionOf)
+				canonicalID, ok := goalAliases[reference]
+				if !ok {
+					return FactLedgerProjection{}, fmt.Errorf("%w: goal cancellation references an unknown public goal", ErrInvalid)
+				}
+				if _, duplicate := cancelledGoals[canonicalID]; duplicate {
+					return FactLedgerProjection{}, fmt.Errorf("%w: goal %q is cancelled more than once", ErrInvalid, reference)
+				}
+				goal := goals[canonicalID]
+				switch goal.state {
+				case projectedGoalActive:
+					if err := changeTeamScore(&snapshot.Score, goal.teamID, -1); err != nil {
+						return FactLedgerProjection{}, err
+					}
+					goal.state = projectedGoalCancelled
 					goals[canonicalID] = goal
+				case projectedGoalRevoked:
+				case projectedGoalUnavailable:
+					return FactLedgerProjection{}, fmt.Errorf("%w: goal cancellation references a goal that was never public", ErrInvalid)
+				case projectedGoalCheckpointed:
+					return FactLedgerProjection{}, fmt.Errorf("%w: goal %q is earlier than the latest score correction", ErrInvalid, reference)
+				case projectedGoalPending:
+					return FactLedgerProjection{}, fmt.Errorf("%w: goal cancellation appears before goal %q", ErrInvalid, reference)
+				default:
+					return FactLedgerProjection{}, fmt.Errorf("%w: goal %q cannot be cancelled from state %q", ErrInvalid, reference, goal.state)
+				}
+				cancelledGoals[canonicalID] = struct{}{}
+			case "score_correction":
+				if event.Score.Home < 0 || event.Score.Away < 0 {
+					return FactLedgerProjection{}, fmt.Errorf("%w: score correction cannot produce a negative score", ErrInvalid)
+				}
+				snapshot.Score = event.Score
+				for canonicalID, goal := range goals {
+					if goal.state == projectedGoalActive {
+						goal.state = projectedGoalCheckpointed
+						goals[canonicalID] = goal
+					}
 				}
 			}
 		}
@@ -245,6 +277,7 @@ func (FactLedgerEngine) Replay(input FactLedgerProjectInput, uptoSequence int64)
 	if len(snapshot.KeyEvents) > 8 {
 		snapshot.KeyEvents = snapshot.KeyEvents[:8]
 	}
+	snapshot.TacticalStates = projectTacticalStates(events)
 	projection.Snapshot = snapshot
 	projection.Snapshot.ProjectionVersion = FactLedgerProjectorVersion
 	projection.Snapshot.ProjectedSequence = projection.LastSequence
@@ -302,6 +335,14 @@ func orderFactEvents(events []MatchEvent) ([]MatchEvent, error) {
 }
 
 func resolvePublicProjection(input FactLedgerProjectInput, enabled bool, observer func(FactProjectionAudit)) resolvedPublicProjection {
+	// Typed outcomes require the versioned ledger rules even when the legacy
+	// rollout flag is disabled; checkpoints cannot replay typed score allocations.
+	for _, event := range input.Events {
+		if event.FormalOutcome != nil {
+			enabled = true
+			break
+		}
+	}
 	legacySnapshot := buildLegacySnapshot(input.MatchID, filterPublicFacts(input.Events), input.Config, input.Clock, input.Now)
 	legacyEvents := newestFirstPublicFacts(input.Events)
 	projection, err := (FactLedgerEngine{}).Project(input)

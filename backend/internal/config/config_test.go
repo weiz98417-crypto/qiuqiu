@@ -57,6 +57,11 @@ func TestProductionRequiresCredentials(t *testing.T) {
 	}
 	cfg.MiMoAPIKey = "mimo-key"
 	cfg.SessionSigningKey = "production-session-signing-key-0123456789"
+	cfg.DatabaseURL = "postgres://qiuqiu:password@postgres:5432/qiuqiu"
+	cfg.JWTSecret = "production-operator-signing-key-0123456789"
+	cfg.KnowledgeDir = "knowledge"
+	cfg.DeletionRegistryDir = "deletion-registry"
+	cfg.AllowedOrigins = []string{"https://qiuqiu.example"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("production config with credentials should pass: %v", err)
 	}

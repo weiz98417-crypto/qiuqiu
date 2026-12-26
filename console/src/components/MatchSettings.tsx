@@ -94,15 +94,15 @@ export default function MatchSettings({ matchId }: { matchId: string }) {
   const [expectedDelay, setExpectedDelay] = useState<string>('normal');
 
   // —— 赛前配置（旧页 #setup 迁移）——
-  const config = useAsync(() => consoleApi.matchConfig(matchId), [matchId]);
+  const config = useAsync((signal) => consoleApi.matchConfig(matchId, signal), [matchId]);
   const [homeTeam, setHomeTeam] = useState('');
   const [awayTeam, setAwayTeam] = useState('');
   const [homePlayersText, setHomePlayersText] = useState('');
   const [awayPlayersText, setAwayPlayersText] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
 
-  const automation = useAsync(() => consoleApi.getAutomation(matchId), [matchId]);
-  const sources = useAsync(() => consoleApi.getSources(matchId), [matchId]);
+  const automation = useAsync((signal) => consoleApi.getAutomation(matchId, signal), [matchId]);
+  const sources = useAsync((signal) => consoleApi.getSources(matchId, signal), [matchId]);
 
   // 表单初值跟随后端策略（首次加载 / 接管等外部变更后）。
   useEffect(() => {

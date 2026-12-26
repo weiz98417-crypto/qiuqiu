@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "deliver",
+  "type": "architecture",
+  "input": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\archify\\00-system-overview.json",
+  "output": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\showcase\\00-system-overview.html",
+  "specification": {
+    "sha256": "eaf36edb6cf3e4b8392354c8ebf4479c9d57b99aaac748e6874cc642ce2aa167",
+    "bytes": 16601
+  },
+  "artifact": {
+    "sha256": "fa47db9d8f50b5907e9253e71d8b9df71a17ea0a4529412ea89ad10cc1c28550",
+    "bytes": 732945
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  },
+  "evidence": {
+    "verified": true,
+    "repository": "https://github.com/weiz98417-crypto/qiuqiu",
+    "revision": "435659041130602fab09a4a23ac6c9be110d5550",
+    "references": 36
+  }
+}

@@ -1,0 +1,576 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "球球｜01 陪伴决策与人味运行时",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/weiz98417-crypto/qiuqiu.git",
+      "revision": "435659041130602fab09a4a23ac6c9be110d5550"
+    },
+    "viewBox": [
+      1390,
+      840
+    ],
+    "views": [
+      {
+        "id": "decision-branches",
+        "label": "意图与回应分支",
+        "focus": [
+          "turn-inputs",
+          "turn-orchestrator",
+          "fact-context",
+          "companion-director",
+          "reply-validation",
+          "turn-plan"
+        ],
+        "note": "关键词未命中才尝试可选 LLM 路由。用户确定性答复仍获取关系决策及表现，底稿可直接进入计划；聊天建议、生成结果及指定记忆衔接才经 Guard。中场摘要、订阅队失球安慰和判罚知识附句由赛事处理器准备。"
+      },
+      {
+        "id": "memory-signals",
+        "label": "两类记忆与画像信号",
+        "focus": [
+          "companion-director",
+          "relationship-state",
+          "long-term-memory",
+          "reply-validation"
+        ],
+        "note": "关系状态与关系记忆由决策器维护；显式设置优先于语句推断与话多档。长期画像在赛事已通过输出、安静档和冷却限制后，仅对进球情绪值加成（球队 +0.2、球员 +0.15，合计限制于 [-1,1]）；不放宽发言资格。选配语音情绪偏置默认关闭，仅在满足门限时把战术问答转为安慰。"
+      },
+      {
+        "id": "independent-plans",
+        "label": "人味运行时与表达",
+        "focus": [
+          "relationship-state",
+          "companion-director",
+          "reply-validation",
+          "turn-plan",
+          "delivery-runtime"
+        ],
+        "note": "关系阶段、边界、修复与共同瞬间影响沟通动作；赛事信号更新五维情绪并按已过时间衰减，用户回合和播放反馈不重算衰减。台词约束与表现独立，无台词仍可有表现。适用反馈更新状态及记忆使用，不自动增加信任。表达执行见 04／05／08；完整动态编排待实现，归 11 演进附录。"
+      },
+      {
+        "id": "planning-boundaries",
+        "label": "规划入口与绕行边界",
+        "focus": [
+          "turn-inputs",
+          "turn-orchestrator",
+          "turn-plan",
+          "delivery-runtime"
+        ],
+        "note": "Plan 接受用户、赛事、初见、观察补答与交付反馈。观察补答用可靠原文及固定表现，跳过决策器与台词生成；交付反馈更新关系，不产新台词。提醒、话题恢复和赛程补答有专用路径，任务执行在 05 展开。"
+      },
+      {
+        "id": "decision-evidence",
+        "label": "记录与反馈",
+        "focus": [
+          "turn-orchestrator",
+          "audit-ledgers",
+          "delivery-runtime",
+          "turn-inputs",
+          "companion-director"
+        ],
+        "note": "SignalID 去重，关系与场景版本更新，关键事实刷新限次。适用回合记录决策与交互，并观察长期记忆；展示及语音状态可反馈关系，初见展示也用于欢迎语去重。回执终态及证据查询分别属于 08、10。"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [
+      50,
+      100
+    ],
+    "cols": 4,
+    "cellW": 250,
+    "cellH": 94,
+    "gapX": 94,
+    "gapY": 150
+  },
+  "components": [
+    {
+      "id": "turn-inputs",
+      "type": "external",
+      "label": "五类规划输入",
+      "sublabel": "用户 · 赛事 · 初见 · 补答 · 反馈",
+      "row": 2,
+      "col": 0,
+      "sources": [
+        {
+          "path": "backend/internal/companion/types.go",
+          "line": 86,
+          "label": "五类 TurnInput"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 326,
+          "label": "按输入类型分派"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 1131,
+          "label": "用户设置与选配情绪输入"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "fact-context",
+      "type": "backend",
+      "label": "事实与业务工具",
+      "sublabel": "比赛事实只读 · 知识 · 提醒 · 设置",
+      "row": 0,
+      "col": 0,
+      "sources": [
+        {
+          "path": "backend/internal/companion/boundary.go",
+          "line": 99,
+          "label": "用户工具禁止修改比赛事实"
+        },
+        {
+          "path": "backend/internal/companion/intent_handlers.go",
+          "line": 369,
+          "label": "知识原文的确定性答复"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 1132,
+          "label": "可靠底稿与事实约束"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "relationship-state",
+      "type": "database",
+      "label": "关系状态与关系记忆",
+      "sublabel": "阶段 · 边界 · 修复 · 共同瞬间",
+      "row": 0,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/internal/relationship/types.go",
+          "line": 136,
+          "label": "跨场关系阶段、边界与修复"
+        },
+        {
+          "path": "backend/internal/relationship/memory.go",
+          "line": 11,
+          "label": "偏好、共同瞬间与关系记忆"
+        },
+        {
+          "path": "backend/internal/relationship/director.go",
+          "line": 123,
+          "label": "CAS 更新状态、记忆与决策"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "long-term-memory",
+      "type": "backend",
+      "label": "长期记忆与用户画像",
+      "sublabel": "画像信号 · 召回素材 · 引用",
+      "row": 0,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/internal/companion/memory_signals.go",
+          "line": 18,
+          "label": "画像提取球队与球员信号"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 1323,
+          "label": "画像信号进入赛事决策"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 1506,
+          "label": "召回与画像参与措辞"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "turn-orchestrator",
+      "type": "backend",
+      "label": "陪伴智能体回合编排",
+      "sublabel": "输入分派 · 意图路由 · 处理器",
+      "row": 1,
+      "col": 0,
+      "sources": [
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 326,
+          "label": "Plan 分派五类输入"
+        },
+        {
+          "path": "backend/internal/companion/boundary.go",
+          "line": 289,
+          "label": "关键词分类与可选路由"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 630,
+          "label": "意图处理器与决策编排"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "companion-director",
+      "type": "backend",
+      "label": "陪伴决策器",
+      "sublabel": "人味运行时 · 沟通动作 · 情绪",
+      "row": 1,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/internal/relationship/director.go",
+          "line": 23,
+          "label": "信号去重、关系决策与版本更新"
+        },
+        {
+          "path": "backend/internal/relationship/affect.go",
+          "line": 9,
+          "label": "赛事情绪更新、衰减与表现计划"
+        },
+        {
+          "path": "backend/internal/relationship/policy.go",
+          "line": 650,
+          "label": "进球画像信号的有界情绪偏置"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "reply-validation",
+      "type": "security",
+      "label": "台词生成与回复校验",
+      "sublabel": "聊天建议优先 · 可选 LLM · 失败兜底",
+      "row": 1,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 679,
+          "label": "路由建议先校验再使用"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 1484,
+          "label": "可选台词生成与底稿兜底"
+        },
+        {
+          "path": "backend/internal/companion/guard.go",
+          "line": 16,
+          "label": "共用回复校验护栏"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "turn-plan",
+      "type": "backend",
+      "label": "回合计划",
+      "sublabel": "台词 · 表现 · 决策记录 · 可选查询",
+      "row": 1,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/internal/companion/types.go",
+          "line": 125,
+          "label": "真实 TurnPlan 结构"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 437,
+          "label": "观察补答直接使用可靠原文"
+        },
+        {
+          "path": "backend/cmd/server/watchconnection.go",
+          "line": 759,
+          "label": "赛事表现可独立发送"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "audit-ledgers",
+      "type": "database",
+      "label": "决策与交互记录",
+      "sublabel": "决策原因 · 事实引用 · 交互素材",
+      "row": 2,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 213,
+          "label": "决策与交互分别记录"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 357,
+          "label": "用户回合落账后观察记忆"
+        },
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 381,
+          "label": "赛事回合落账后观察记忆"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "delivery-runtime",
+      "type": "external",
+      "label": "调度与交付接口",
+      "sublabel": "执行计划 · 返回适用关系反馈",
+      "row": 2,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/cmd/server/user_turn_execution.go",
+          "line": 94,
+          "label": "用户调度包围规划"
+        },
+        {
+          "path": "backend/cmd/server/watchconnection.go",
+          "line": 778,
+          "label": "赛事台词在规划后调度"
+        },
+        {
+          "path": "backend/cmd/server/watchconnection.go",
+          "line": 1111,
+          "label": "语音状态回传关系反馈"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "inputs-to-orchestrator",
+      "from": "turn-inputs",
+      "to": "turn-orchestrator",
+      "label": "按输入分派",
+      "variant": "emphasis"
+    },
+    {
+      "id": "orchestrator-to-facts",
+      "from": "turn-orchestrator",
+      "to": "fact-context",
+      "label": "比赛只读／业务读写",
+      "variant": "dashed",
+      "labelAt": [
+        175,
+        272
+      ]
+    },
+    {
+      "id": "orchestrator-to-director",
+      "from": "turn-orchestrator",
+      "to": "companion-director",
+      "label": "适用输入",
+      "variant": "emphasis"
+    },
+    {
+      "id": "director-to-state",
+      "from": "companion-director",
+      "to": "relationship-state",
+      "label": "加载与更新",
+      "variant": "dashed"
+    },
+    {
+      "id": "memory-to-director",
+      "from": "long-term-memory",
+      "to": "companion-director",
+      "label": "赛事画像信号",
+      "variant": "dashed"
+    },
+    {
+      "id": "director-to-reply",
+      "from": "companion-director",
+      "to": "reply-validation",
+      "label": "适用台词约束",
+      "variant": "security",
+      "labelAt": [
+        691,
+        416
+      ]
+    },
+    {
+      "id": "memory-to-reply",
+      "from": "long-term-memory",
+      "to": "reply-validation",
+      "label": "召回与画像",
+      "variant": "dashed",
+      "labelAt": [
+        863,
+        208
+      ]
+    },
+    {
+      "id": "reply-to-plan",
+      "from": "reply-validation",
+      "to": "turn-plan",
+      "label": "合格台词或底稿",
+      "variant": "emphasis"
+    },
+    {
+      "id": "director-to-plan",
+      "from": "companion-director",
+      "to": "turn-plan",
+      "label": "底稿／独立表现",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          519,
+          490
+        ],
+        [
+          1207,
+          490
+        ]
+      ]
+    },
+    {
+      "id": "observation-to-plan",
+      "from": "turn-orchestrator",
+      "to": "turn-plan",
+      "label": "观察补答专用",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          175,
+          550
+        ],
+        [
+          1207,
+          550
+        ]
+      ]
+    },
+    {
+      "id": "plan-to-runtime",
+      "from": "turn-plan",
+      "to": "delivery-runtime",
+      "label": "TurnPlan",
+      "variant": "emphasis",
+      "labelAt": [
+        1360,
+        520
+      ],
+      "fromSide": "right",
+      "toSide": "right",
+      "via": [
+        [
+          1360,
+          391
+        ],
+        [
+          1360,
+          635
+        ]
+      ]
+    },
+    {
+      "id": "orchestrator-to-audit",
+      "from": "turn-orchestrator",
+      "to": "audit-ledgers",
+      "label": "决策与交互落账",
+      "variant": "dashed"
+    },
+    {
+      "id": "runtime-to-inputs",
+      "from": "delivery-runtime",
+      "to": "turn-inputs",
+      "label": "适用关系反馈",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          1207,
+          744
+        ],
+        [
+          175,
+          744
+        ]
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "orange",
+      "title": "回应不只有生成一条路",
+      "items": [
+        "确定性用户答复仍有决策；生成校验按分支适用",
+        "观察补答跳过决策器；交付反馈不产台词"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "人味来自持续状态",
+      "items": [
+        "关系阶段、边界与修复影响后续回应",
+        "新赛事触发情绪衰减；画像进球加成受限"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "决策与执行分开讲",
+      "items": [
+        "台词约束与表现计划独立产出",
+        "执行、恢复与回执分别下钻 04／05／08"
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "陪伴智能体｜逻辑职责，非独立进程",
+      "wraps": [
+        "turn-orchestrator",
+        "companion-director",
+        "reply-validation",
+        "turn-plan"
+      ],
+      "pad": 22
+    }
+  ]
+}

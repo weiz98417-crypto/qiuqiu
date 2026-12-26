@@ -1,0 +1,652 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "球球｜02 技术模块与依赖",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/weiz98417-crypto/qiuqiu.git",
+      "revision": "435659041130602fab09a4a23ac6c9be110d5550"
+    },
+    "viewBox": [
+      1395,
+      870
+    ],
+    "views": [
+      {
+        "id": "entry-and-execution",
+        "label": "接入与会话执行",
+        "focus": [
+          "flutter",
+          "governance",
+          "realtime",
+          "companion"
+        ],
+        "note": "Flutter 经 WebSocket 直连会话；conversation 管调度投递，ASR／TTS 管语音适配，会话还读偏好与引用。turnSidecar／ambient／userAffect 为选配旁路；旁证不进入比赛事实。"
+      },
+      {
+        "id": "fact-and-knowledge",
+        "label": "事实与知识职责",
+        "focus": [
+          "console",
+          "operations",
+          "facts",
+          "companion",
+          "knowledge"
+        ],
+        "note": "赛事域负责数据源、时钟、事实账本与 Outbox；智能体只读。运营读写知识，并用 directordraft 生成待确认草稿。知识有库读 PostgreSQL、YAML 作种子；无库 YAML 仅供开发。"
+      },
+      {
+        "id": "memory-and-followups",
+        "label": "人味、记忆与后续任务",
+        "focus": [
+          "companion",
+          "tasks",
+          "memory",
+          "journal"
+        ],
+        "note": "relationship 管人味状态与关系记忆，memory 管反思、画像、引用及话题台账；proactive 管提醒订阅，companion 执行话题恢复。server 装配手记的事实/画像与反思恢复。内容/向量召回依配置启用，嵌入故障不影响内容腿。"
+      },
+      {
+        "id": "governance-and-evidence",
+        "label": "治理与运营观测",
+        "focus": [
+          "console",
+          "governance",
+          "operations",
+          "adapters"
+        ],
+        "note": "治理管数据 API、权限/幂等及删除屏障；删除断连。运营查 Trace／Interaction／Delivery；ClientHealth 环形记录，OpsStream 有界旁路。runtimehealth 健康探针、Grafana 反代选配；/mcp 经运营鉴权只读事实/赛程。"
+      },
+      {
+        "id": "storage-adapters",
+        "label": "存储与外部适配",
+        "focus": [
+          "adapters",
+          "memory",
+          "journal",
+          "facts"
+        ],
+        "note": "各域独立 Store；节点归组适配职责。生产要求 PostgreSQL 及独立删除登记；memory 经 HTTP 用 Memobase，其 Redis 管缓存/队列/锁。主 Redis 已配置，未发现 Go 业务消费者。"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [
+      55,
+      95
+    ],
+    "cols": 4,
+    "cellW": 250,
+    "cellH": 100,
+    "gapX": 105,
+    "gapY": 160
+  },
+  "components": [
+    {
+      "id": "console",
+      "type": "frontend",
+      "label": "React 运营台",
+      "sublabel": "赛事导演 · 知识 · 观测 · 恢复",
+      "row": 0,
+      "col": 0,
+      "sources": [
+        {
+          "path": "console/src/App.tsx",
+          "line": 1,
+          "label": "页面与路由"
+        },
+        {
+          "path": "console/src/api/client.ts",
+          "line": 1,
+          "label": "运营 HTTP 调用"
+        },
+        {
+          "path": "console/src/pages/LiveMonitor.tsx",
+          "line": 1,
+          "label": "实时运营观测"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "operations",
+      "type": "backend",
+      "label": "运营 API 与证据查询",
+      "sublabel": "授权写入 · 三类账本 · OpsStream",
+      "row": 0,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/cmd/server/console_api.go",
+          "line": 1,
+          "label": "运营控制面"
+        },
+        {
+          "path": "backend/cmd/server/ops_stream.go",
+          "line": 102,
+          "label": "元数据观测旁路"
+        },
+        {
+          "path": "backend/cmd/server/console_domain_recovery.go",
+          "line": 222,
+          "label": "受控领域恢复"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "facts",
+      "type": "backend",
+      "label": "赛事事实域",
+      "sublabel": "datasource · matchstate · observation",
+      "row": 0,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 353,
+          "label": "数据源与账本装配"
+        },
+        {
+          "path": "backend/internal/matchstate/postgres.go",
+          "line": 257,
+          "label": "事务与 Outbox"
+        },
+        {
+          "path": "backend/internal/observation/coordinator.go",
+          "line": 1,
+          "label": "观察协调契约"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "knowledge",
+      "type": "backend",
+      "label": "知识库",
+      "sublabel": "knowledge · YAML 种子 · 可选向量",
+      "row": 0,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 435,
+          "label": "知识装配与降级"
+        },
+        {
+          "path": "backend/internal/knowledge/knowledge.go",
+          "line": 1,
+          "label": "知识检索契约"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "flutter",
+      "type": "frontend",
+      "label": "Flutter 用户端",
+      "sublabel": "采集 · 结束判定 · Live2D · 播放",
+      "row": 1,
+      "col": 0,
+      "sources": [
+        {
+          "path": "client/lib/services/websocket_service.dart",
+          "line": 47,
+          "label": "WebSocket 契约"
+        },
+        {
+          "path": "client/lib/services/web_recorder.dart",
+          "line": 107,
+          "label": "Web 采集与结束判定"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "governance",
+      "type": "security",
+      "label": "接入与用户数据治理",
+      "sublabel": "auth · operatorauth · privacy",
+      "row": 1,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 213,
+          "label": "用户会话与身份装配"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 726,
+          "label": "用户数据 API"
+        },
+        {
+          "path": "backend/internal/privacy/service.go",
+          "line": 136,
+          "label": "生命周期屏障"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "realtime",
+      "type": "backend",
+      "label": "会话执行与语音适配",
+      "sublabel": "watchConnection · conversation · ws",
+      "row": 1,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/cmd/server/watchconnection.go",
+          "line": 45,
+          "label": "注入会话依赖"
+        },
+        {
+          "path": "backend/cmd/server/watchconnection.go",
+          "line": 455,
+          "label": "提醒查询与投递登记"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 881,
+          "label": "ASR／TTS 及供给适配"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "companion",
+      "type": "backend",
+      "label": "陪伴智能体与人味内核",
+      "sublabel": "companion · relationship · router",
+      "row": 1,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 35,
+          "label": "智能体依赖与接口"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 521,
+          "label": "人味运行时 CompanionDirector 装配"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 639,
+          "label": "可选生成与路由"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "adapters",
+      "type": "database",
+      "label": "持久化与外部记忆适配",
+      "sublabel": "PostgreSQL · Memobase HTTP · Redis",
+      "row": 2,
+      "col": 0,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 288,
+          "label": "Memobase HTTP 适配"
+        },
+        {
+          "path": "docker-compose.yml",
+          "line": 94,
+          "label": "两组 PostgreSQL／Redis"
+        },
+        {
+          "path": "deploy/memobase/privacy.py",
+          "line": 293,
+          "label": "专用 Redis 的真实消费"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "journal",
+      "type": "backend",
+      "label": "球友手记",
+      "sublabel": "journal · 公开事实 · 可恢复任务",
+      "row": 2,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/cmd/server/journal_service.go",
+          "line": 96,
+          "label": "事实与画像素材"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 620,
+          "label": "手记依赖注入"
+        },
+        {
+          "path": "backend/cmd/server/journal_recovery.go",
+          "line": 23,
+          "label": "持久恢复任务"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "tasks",
+      "type": "backend",
+      "label": "后续任务与主动供给",
+      "sublabel": "proactive · 提醒订阅 · 话题恢复接口",
+      "row": 2,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 447,
+          "label": "提醒与订阅装配"
+        },
+        {
+          "path": "backend/cmd/server/subscription_expansion.go",
+          "line": 1,
+          "label": "订阅展开节拍"
+        },
+        {
+          "path": "backend/internal/companion/thread_observers.go",
+          "line": 242,
+          "label": "未完话题恢复接口"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "memory",
+      "type": "backend",
+      "label": "长期记忆与画像",
+      "sublabel": "memory · 反思 · 召回 · 引用",
+      "row": 2,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 565,
+          "label": "反思与画像 Queue 装配"
+        },
+        {
+          "path": "backend/internal/memory/queue.go",
+          "line": 535,
+          "label": "配置下的内容／向量召回"
+        },
+        {
+          "path": "backend/internal/memory/reflection_beat.go",
+          "line": 113,
+          "label": "反思与画像维护"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "console-api",
+      "from": "console",
+      "to": "operations",
+      "label": "HTTP／WebSocket",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ops-facts",
+      "from": "operations",
+      "to": "facts",
+      "label": "运营读写与恢复",
+      "variant": "security"
+    },
+    {
+      "id": "client-governance",
+      "from": "flutter",
+      "to": "governance",
+      "label": "身份与数据 API",
+      "variant": "security"
+    },
+    {
+      "id": "session-governance",
+      "from": "realtime",
+      "to": "governance",
+      "label": "鉴权与删除屏障",
+      "variant": "security"
+    },
+    {
+      "id": "session-agent",
+      "from": "realtime",
+      "to": "companion",
+      "label": "规划／专用接口",
+      "variant": "emphasis",
+      "labelAt": [
+        1067.5,
+        407
+      ]
+    },
+    {
+      "id": "session-facts",
+      "from": "realtime",
+      "to": "facts",
+      "label": "订阅事件与时钟",
+      "variant": "default"
+    },
+    {
+      "id": "agent-facts",
+      "from": "companion",
+      "to": "facts",
+      "label": "比赛事实只读",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "agent-knowledge",
+      "from": "companion",
+      "to": "knowledge",
+      "label": "查询知识",
+      "variant": "dashed",
+      "labelDy": -105
+    },
+    {
+      "id": "agent-memory",
+      "from": "companion",
+      "to": "memory",
+      "label": "观察与召回",
+      "variant": "dashed",
+      "labelAt": [
+        1245,
+        469
+      ]
+    },
+    {
+      "id": "agent-tasks",
+      "from": "companion",
+      "to": "tasks",
+      "label": "提醒与话题接口",
+      "variant": "default",
+      "fromSide": "left",
+      "toSide": "top",
+      "via": [
+        [
+          1112,
+          405
+        ],
+        [
+          1112,
+          555
+        ],
+        [
+          890,
+          555
+        ]
+      ]
+    },
+    {
+      "id": "tasks-memory",
+      "from": "tasks",
+      "to": "memory",
+      "label": "话题与错过素材",
+      "variant": "dashed"
+    },
+    {
+      "id": "journal-memory",
+      "from": "journal",
+      "to": "memory",
+      "label": "画像与手记素材",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          535,
+          755
+        ],
+        [
+          1245,
+          755
+        ]
+      ]
+    },
+    {
+      "id": "memory-adapters",
+      "from": "memory",
+      "to": "adapters",
+      "label": "HTTP／本地 Store",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "bottom",
+      "via": [
+        [
+          1390,
+          665
+        ],
+        [
+          1390,
+          815
+        ],
+        [
+          180,
+          815
+        ]
+      ],
+      "labelAt": [
+        785,
+        805
+      ]
+    },
+    {
+      "id": "journal-adapters",
+      "from": "journal",
+      "to": "adapters",
+      "label": "手记 Store",
+      "variant": "dashed"
+    },
+    {
+      "id": "client-session",
+      "from": "flutter",
+      "to": "realtime",
+      "label": "WebSocket 会话",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "bottom"
+    },
+    {
+      "id": "ops-governance",
+      "from": "operations",
+      "to": "governance",
+      "label": "权限与幂等审计",
+      "variant": "security",
+      "labelAt": [
+        535,
+        209
+      ]
+    },
+    {
+      "id": "ops-knowledge",
+      "from": "operations",
+      "to": "knowledge",
+      "label": "知识策展读写",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top"
+    },
+    {
+      "id": "session-tasks",
+      "from": "realtime",
+      "to": "tasks",
+      "label": "提醒查询与补递",
+      "variant": "default",
+      "labelAt": [
+        897,
+        520
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "orange",
+      "title": "模块职责与人味内核",
+      "items": [
+        "relationship 管人味运行时；决策下钻 01",
+        "箭头为依赖；节点按领域与装配归组，部署见 07"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "领域边界与存储",
+      "items": [
+        "智能体只读比赛事实；用户设置与提醒可写",
+        "各域独立 Store；Memobase 经 HTTP 接入"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "下钻到各自专题",
+      "items": [
+        "01 决策 · 04–06 语音、主动与记忆",
+        "03/07 治理部署 · 08–10 投递事实证据"
+      ]
+    }
+  ]
+}

@@ -9,6 +9,7 @@ package companion
 import (
 	"context"
 	"strings"
+	"time"
 
 	"qiuqiu/internal/relationship"
 )
@@ -28,6 +29,11 @@ func (a *Agent) realizeWithMemory(ctx context.Context, intent Intent, userID, in
 		return reliable, false
 	}
 	portraitContext := a.portraitMemoryBlock(ctx, userID, trace)
+	matchID := ""
+	if trace != nil {
+		matchID = trace.MatchID
+	}
+	dyn := a.dynamicTurnContext(ctx, userID, matchID, true, time.Time{})
 	realizeCtx, cancel := context.WithTimeout(ctx, a.realizeTimeout)
 	defer cancel()
 	realized, err := a.realizer.Realize(realizeCtx, RealizationRequest{
@@ -39,10 +45,11 @@ func (a *Agent) realizeWithMemory(ctx context.Context, intent Intent, userID, in
 			RequiredAnchors: append([]string(nil), anchors...),
 			FactMode:        relationship.FactModeDeterministic,
 		},
-		Decision:        decision,
-		MemoryContext:   memoryContext,
-		PortraitContext: portraitContext,
-		ReliableText:    reliable,
+		Decision:         decision,
+		MemoryContext:    memoryContext,
+		PortraitContext:  portraitContext,
+		AffectiveContext: dyn.AffectiveBlock,
+		ReliableText:     reliable,
 	})
 	if err != nil {
 		if trace != nil {
@@ -89,6 +96,7 @@ func (a *Agent) appendFactMemoryCallback(ctx context.Context, req AgentBoundaryR
 		return reply
 	}
 	portraitContext := a.portraitMemoryBlock(ctx, req.UserID, trace)
+	dyn := a.dynamicTurnContext(ctx, req.UserID, req.MatchID, false, req.Now)
 	realizeCtx, cancel := context.WithTimeout(ctx, a.realizeTimeout)
 	defer cancel()
 	decision := factCallbackDecision()
@@ -101,10 +109,11 @@ func (a *Agent) appendFactMemoryCallback(ctx context.Context, req AgentBoundaryR
 			RequiredAnchors: append([]string(nil), anchors...),
 			FactMode:        relationship.FactModeAnchored,
 		},
-		Decision:        decision,
-		MemoryContext:   memoryContext,
-		PortraitContext: portraitContext,
-		ReliableText:    reply,
+		Decision:         decision,
+		MemoryContext:    memoryContext,
+		PortraitContext:  portraitContext,
+		AffectiveContext: dyn.AffectiveBlock,
+		ReliableText:     reply,
 	})
 	if err != nil || strings.TrimSpace(realized.Text) == "" {
 		return reply

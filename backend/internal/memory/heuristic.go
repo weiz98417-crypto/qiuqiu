@@ -17,6 +17,7 @@ import (
 //	match moment containing 进球/绝杀/点球/扳平/反超/goal     0.90
 //	match moment containing 红牌/VAR/取消/red_card/var        0.80
 //	match moment containing 黄牌/yellow_card                  0.55
+//	other match moment                                        0.75
 //	promise                                                   0.80
 //	user_fact                                                 0.70
 //	emotional_exchange                                        0.60

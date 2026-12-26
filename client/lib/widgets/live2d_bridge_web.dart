@@ -2,10 +2,32 @@ import 'dart:convert';
 
 import 'package:web/web.dart' as web;
 
+import '../services/presentation_state.dart';
+
 void configureLive2dSurface() {
   final script = web.HTMLScriptElement()
     ..text = '''
       (function() {
+        var status = document.getElementById('__qiuqiuLive2dStatus');
+        if (!status) {
+          status = document.createElement('div');
+          status.id = '__qiuqiuLive2dStatus';
+          status.style.display = 'none';
+          document.body.appendChild(status);
+        }
+        status.textContent = 'loading';
+        if (!window.__qiuqiuLive2dStatusListener) {
+          window.__qiuqiuLive2dStatusListener = function(event) {
+            var frames = document.querySelectorAll('iframe');
+            var matches = Array.from(frames).some(function(frame) {
+              return frame.src && frame.src.indexOf('/live2d.html') !== -1 && event.source === frame.contentWindow;
+            });
+            if (!matches || !event.data) return;
+            if (event.data.type === 'qiuqiu-live2d-ready') status.textContent = 'ready';
+            if (event.data.type === 'qiuqiu-live2d-failed') status.textContent = 'failed';
+          };
+          window.addEventListener('message', window.__qiuqiuLive2dStatusListener);
+        }
         function disablePointerCapture(root) {
           var frames = (root || document).querySelectorAll('iframe');
           for (var index = 0; index < frames.length; index++) {
@@ -33,21 +55,10 @@ void configureLive2dSurface() {
   script.remove();
 }
 
-void sendLive2dState({
-  required String expression,
-  required bool speaking,
-  String? motion,
-  bool holdLastFrame = false,
-}) {
+void sendLive2dState(PresentationCommand command) {
   final payload = jsonEncode({
     'type': 'qiuqiu-live2d-state',
-    'expression': expression,
-    'motion': motion,
-    'speaking': speaking,
-    // live2d-engine-swap 6.3: rides on presentation applies routed through
-    // acts rows carrying the holdLastFrame slot; the web page freezes the
-    // motion's last frame until the ReturnMode decay or the next apply.
-    'holdLastFrame': holdLastFrame,
+    ...command.toJson(),
   });
   _postToLive2dFrame(payload);
 }
@@ -62,6 +73,18 @@ void sendLive2dAudio(String dataUrl) {
   _postToLive2dFrame(payload);
 }
 
+/// Hands sentence text, BreezeBlue word timestamps, and optional 24kHz PCM16
+/// chunks to the Live2D iframe for precision Chinese text-driven lip sync.
+void sendLive2dWords(String text, List<Map<String, dynamic>> wordTimestamps, {String? pcmBase64}) {
+  final payload = jsonEncode({
+    'type': 'qiuqiu-live2d-words',
+    'text': text,
+    'wordTimestamps': wordTimestamps,
+    if (pcmBase64 != null && pcmBase64.isNotEmpty) 'pcmBase64': pcmBase64,
+  });
+  _postToLive2dFrame(payload);
+}
+
 /// Starts/stops lip-sync analysis in the Live2D iframe.
 void sendLive2dLipSyncCommand(String command) {
   final payload = jsonEncode({
@@ -70,6 +93,28 @@ void sendLive2dLipSyncCommand(String command) {
   });
   _postToLive2dFrame(payload);
 }
+
+void releaseLive2dSurface() {
+  _postToLive2dFrame(jsonEncode({'type': 'qiuqiu-live2d-release'}));
+  final script = web.HTMLScriptElement()
+    ..text = '''
+      if (window.__qiuqiuLive2dPointerObserver) {
+        window.__qiuqiuLive2dPointerObserver.disconnect();
+        window.__qiuqiuLive2dPointerObserver = null;
+      }
+      if (window.__qiuqiuLive2dStatusListener) {
+        window.removeEventListener('message', window.__qiuqiuLive2dStatusListener);
+        window.__qiuqiuLive2dStatusListener = null;
+      }
+      var status = document.getElementById('__qiuqiuLive2dStatus');
+      if (status) status.remove();
+    ''';
+  web.document.head?.appendChild(script);
+  script.remove();
+}
+
+String? live2dSurfaceStatus() =>
+    web.document.getElementById('__qiuqiuLive2dStatus')?.textContent;
 
 void _postToLive2dFrame(String payload) {
   final script = web.HTMLScriptElement()

@@ -56,7 +56,7 @@ func TestInteractionAPIPaginatesWithoutDroppingOrRepeatingEvents(t *testing.T) {
 	store := matchstate.NewStore()
 	traces := companion.NewStoreMemoryTools(store)
 	ledger := interaction.NewMemoryLedger()
-	now := time.Date(2026, 9, 8, 20, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Hour)
 	for index := range 3 {
 		_, err := ledger.Append(context.Background(), interaction.Event{
 			ID: fmt.Sprintf("page-%d", index), Kind: interaction.KindSignal,
@@ -1095,7 +1095,7 @@ func TestEvalTraceAPIProjectsInteractionLedgerInsteadOfLegacyTraceStore(t *testi
 	matchID := "trace-ledger-eval"
 	reply, err := agent.HandleMessage(contextless(), companion.MessageRequest{
 		SignalID: "trace-ledger-signal", MatchID: matchID, UserID: "user-1",
-		Text: "现在几比几？", Now: time.Date(2026, 9, 8, 20, 0, 0, 0, time.UTC),
+		Text: "现在几比几？", Now: time.Now().UTC().Add(-time.Hour),
 	})
 	if err != nil {
 		t.Fatalf("HandleMessage error: %v", err)

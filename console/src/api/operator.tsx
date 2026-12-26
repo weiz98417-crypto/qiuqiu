@@ -27,21 +27,21 @@ export function OperatorProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     consoleApi
-      .whoami()
+      .whoami(controller.signal)
       .then((who) => {
-        if (!cancelled) setOperator(who);
+        if (!controller.signal.aborted) setOperator(who);
       })
       .catch(() => {
         // 401 由全局层处理（清除令牌回录入页）；whoami 对任何已认证令牌可见。
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, []);
 

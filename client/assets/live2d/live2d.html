@@ -20,18 +20,28 @@
 // driving. When the analyser is unavailable the mouth falls back to the audio
 // envelope, then to the legacy random jitter.
 (function() {
-    var state = { ctx: null, node: null, buffer: null, source: null, startedAt: 0, pendingStart: false };
+    var state = { ctx: null, node: null, buffer: null, source: null, startedAt: 0, pendingStart: false, generation: 0, disposed: false };
+
+    window.__reportLipSyncDegraded = function(reason) {
+        if (window.__qiuqiuLive2dDisposed) return;
+        if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
+            window.flutter_inappwebview.callHandler('onLipSyncDegraded', String(reason));
+        }
+    };
+
+    function unlockAudio() {
+        if (state.ctx && state.ctx.state === 'suspended') {
+            state.ctx.resume().catch(function() {});
+        }
+    }
 
     function ensureCtx() {
+        if (state.disposed) return null;
         if (!state.ctx) {
             var Ctx = window.AudioContext || window.webkitAudioContext;
             if (!Ctx) return null;
             state.ctx = new Ctx();
-            document.addEventListener('pointerdown', function() {
-                if (state.ctx && state.ctx.state === 'suspended') {
-                    state.ctx.resume().catch(function() {});
-                }
-            }, true);
+            document.addEventListener('pointerdown', unlockAudio, true);
         }
         return state.ctx;
     }
@@ -43,28 +53,104 @@
             var profile = wlipsync.parseBinaryProfile(await profileResp.arrayBuffer());
             var ctx = ensureCtx();
             if (!ctx) return;
-            state.node = await wlipsync.createWLipSyncNode(ctx, profile);
+            var node = await wlipsync.createWLipSyncNode(ctx, profile);
+            if (state.disposed) {
+                try { node.disconnect(); } catch (_) {}
+                return;
+            }
+            state.node = node;
         } catch (e) {
             console.warn('wLipSync unavailable, using envelope fallback:', e);
+            window.__reportLipSyncDegraded('vendor_unavailable');
         }
     })();
 
+    var wordLipSyncMod = null;
+    var wordSync = { instance: null, startedAtPerf: 0, active: false };
+    var VISEME_FORM = { A: 0.45, I: 1.0, U: -0.45, E: 0.65, O: -0.35 };
+    var VISEME_FUNNEL = { A: 0.15, I: 0.0, U: 0.90, E: 0.05, O: 0.95 };
+
+    (async function() {
+        try {
+            wordLipSyncMod = await import('/live2d-assets/vendor/lipsync-text.js');
+        } catch (e) {
+            console.warn('lipsync-text unavailable, using wLipSync fallback:', e);
+        }
+    })();
+
+    function decodePcm16ToFloat32(b64) {
+        if (!b64) return null;
+        var bin = atob(b64);
+        var count = Math.floor(bin.length / 2);
+        if (count <= 0) return null;
+        var buf = new ArrayBuffer(count * 2);
+        var u8 = new Uint8Array(buf);
+        for (var i = 0; i < count * 2; i++) u8[i] = bin.charCodeAt(i);
+        var dv = new DataView(buf);
+        var out = new Float32Array(count);
+        for (var j = 0; j < count; j++) out[j] = dv.getInt16(j * 2, true) / 32768;
+        return out;
+    }
+
+    function vowelsToCubism(res) {
+        var v = res && res.targets ? res.targets : res;
+        if (!v) return null;
+        var a = v.A || 0, i = v.I || 0, u = v.U || 0, e = v.E || 0, o = v.O || 0;
+        var total = a + i + u + e + o;
+        var open = Math.min(1, Math.max(0, a * 0.95 + o * 0.78 + e * 0.65 + u * 0.50 + i * 0.42));
+        if (total < 0.01) return { open: 0, form: 0, funnel: 0, stretch: 0 };
+        var form = (a * VISEME_FORM.A + i * VISEME_FORM.I + u * VISEME_FORM.U + e * VISEME_FORM.E + o * VISEME_FORM.O) / total;
+        var funnel = (a * VISEME_FUNNEL.A + i * VISEME_FUNNEL.I + u * VISEME_FUNNEL.U + e * VISEME_FUNNEL.E + o * VISEME_FUNNEL.O) / total;
+        var stretch = Math.min(1, Math.max(0, i * 0.75 + e * 0.45));
+        return { open: open, form: form, funnel: funnel, stretch: stretch };
+    }
+
     window.qLipSync = {
+        queueWords: function(text, wordTimestamps, pcmBase64) {
+            if (!wordLipSyncMod || !wordLipSyncMod.StreamingWordLipSync) return;
+            if (!wordSync.instance || text) {
+                wordSync.instance = new wordLipSyncMod.StreamingWordLipSync(text || '');
+                wordSync.startedAtPerf = performance.now();
+                wordSync.active = true;
+            }
+            if (Array.isArray(wordTimestamps) && wordTimestamps.length > 0) {
+                wordSync.instance.ingestWordTimestamps(wordTimestamps);
+            }
+            if (pcmBase64) {
+                var pcm = decodePcm16ToFloat32(pcmBase64);
+                if (pcm && pcm.length > 0) wordSync.instance.appendPcmChunk(pcm);
+            }
+        },
+        sampleWords: function() {
+            if (!wordSync.active || !wordSync.instance) return null;
+            var elapsedSec = Math.max(0, (performance.now() - wordSync.startedAtPerf) / 1000);
+            return vowelsToCubism(wordSync.instance.sample(elapsedSec));
+        },
+        stopWords: function() {
+            wordSync.active = false;
+            wordSync.instance = null;
+        },
         queue: function(dataUrl) {
             var ctx = ensureCtx();
             if (!ctx) return;
+            var generation = ++state.generation;
             state.buffer = null;
             state.pendingStart = false;
             fetch(dataUrl).then(function(resp) { return resp.arrayBuffer(); })
                 .then(function(bytes) { return ctx.decodeAudioData(bytes); })
                 .then(function(decoded) {
+                    if (generation !== state.generation || window.__qiuqiuLive2dDisposed) return;
                     state.buffer = decoded;
                     if (state.pendingStart) {
                         state.pendingStart = false;
                         window.qLipSync.start();
                     }
                 })
-                .catch(function(e) { console.warn('lip sync decode failed:', e); });
+                .catch(function(e) {
+                    if (generation !== state.generation || state.disposed) return;
+                    console.warn('lip sync decode failed:', e);
+                    window.__reportLipSyncDegraded('decode_failed');
+                });
         },
         start: function() {
             var ctx = ensureCtx();
@@ -85,10 +171,26 @@
             try { source.start(0); } catch (e) { state.source = null; }
         },
         stop: function() {
+            state.generation++;
             state.pendingStart = false;
             if (!state.source) return;
             try { state.source.stop(); } catch (e) {}
             state.source = null;
+        },
+        dispose: function() {
+            if (state.disposed) return;
+            this.stop();
+            state.disposed = true;
+            state.buffer = null;
+            document.removeEventListener('pointerdown', unlockAudio, true);
+            if (state.node) {
+                try { state.node.disconnect(); } catch (_) {}
+                state.node = null;
+            }
+            if (state.ctx) {
+                state.ctx.close().catch(function() {});
+                state.ctx = null;
+            }
         },
         sample: function() {
             if (!state.node || !state.source || !state.ctx || state.ctx.state !== 'running') return null;
@@ -164,6 +266,13 @@ var groupVariants = {};
 var mapReady = false;
 var pendingExpression = null;
 var pendingMotion = null;
+var pendingPresentationState = null;
+var surfaceIntervals = [];
+function surfaceInterval(callback, milliseconds) {
+    var timer = setInterval(callback, milliseconds);
+    surfaceIntervals.push(timer);
+    return timer;
+}
 // Legacy names kept for senders predating the presentation map — mirrors
 // CompanionPresentation.expressionAliases/motionAliases/legacyMotionNames in
 // lib/services/presentation_state.dart (the first four expression entries are
@@ -198,6 +307,7 @@ fetch('/live2d-assets/models/qiuqiu/presentation-map.json')
     });
 
 function applyPresentationMap(map) {
+    if (window.__qiuqiuLive2dDisposed) return;
     var expressions = map && map.expressions ? map.expressions : {};
     var motions = map && map.motions ? map.motions : {};
     for (var name in expressions) exprMap[name] = expressions[name];
@@ -226,6 +336,9 @@ function applyPresentationMap(map) {
         // 对象形态缓冲 {name, priority, hold}：回放把 holdLastFrame 旗标
         // （连同优先级）一并交还（live2d-engine-swap 6.3）。
         playMotionGroup(pending.name, pending.priority, pending.hold);
+    }
+    if (pendingPresentationState && model && window.applyPresentationState) {
+        window.applyPresentationState(pendingPresentationState);
     }
 }
 var actionMap = {
@@ -276,6 +389,11 @@ async function loadModel() {
             '/live2d-assets/models/qiuqiu/female_01Arkit_6.model3.json?v=motionpack1',
             { autoUpdate: true, autoInteract: false }
         );
+        if (window.__qiuqiuLive2dDisposed) {
+            model.destroy();
+            model = null;
+            return;
+        }
         // live2d-engine-swap: the advanced fork ships its own audio-driven
         // lipsync (only reachable via model.speak(), which no qiuqiu surface
         // calls). Pin it off — the mouth is wLipSync-driven below.
@@ -287,11 +405,32 @@ async function loadModel() {
         window.modelReady = true;
         setMood('idle');
         scheduleIdle();
-        try { window.flutter_inappwebview.postMessage(JSON.stringify({type:'ready'})); } catch(_) {}
+        if (pendingPresentationState && mapReady) {
+            window.applyPresentationState(pendingPresentationState);
+        }
+        try {
+            if (window.flutter_inappwebview.callHandler) {
+                window.flutter_inappwebview.callHandler('onModelReady');
+            } else {
+                window.flutter_inappwebview.postMessage(JSON.stringify({type:'ready'}));
+            }
+        } catch(_) {}
+        if (window.parent !== window) {
+            window.parent.postMessage({type: 'qiuqiu-live2d-ready'}, '*');
+        }
     } catch(e) {
+        if (window.__qiuqiuLive2dDisposed) return;
         console.error('Live2D load error:', e);
-        window.modelReady = true;
-        try { window.flutter_inappwebview.postMessage(JSON.stringify({type:'ready'})); } catch(_) {}
+        window.modelReady = false;
+        window.modelFailed = true;
+        try {
+            if (window.flutter_inappwebview.callHandler) {
+                window.flutter_inappwebview.callHandler('onModelError', String(e));
+            }
+        } catch(_) {}
+        if (window.parent !== window) {
+            window.parent.postMessage({type: 'qiuqiu-live2d-failed'}, '*');
+        }
     }
 }
 
@@ -383,7 +522,7 @@ function resolveMotions(name) {
     var canonical = motionAliases[name] || name;
     if (groupVariants[canonical]) return groupVariants[canonical];
     if (motionMap[canonical]) return [motionMap[canonical]];
-    return groupVariants.idle || null;
+    return null;
 }
 
 function startPose(kind, ms) {
@@ -858,7 +997,7 @@ function scheduleIdle() {
 // scheduler only fills when no presentation is held and the phase is idle.
 function armPresentationHold(data) {
     var motion = data.motion ? (motionAliases[data.motion] || data.motion) : '';
-    if (currentMode === 'idle' || motion === 'idle' || motion === 'idle_01' || motion === 'idle_02' || motion === 'idle_03') return;
+    if (!motion || motion === 'idle' || motion === 'idle_01' || motion === 'idle_02' || motion === 'idle_03') return;
     var holdMS = typeof data.holdMs === 'number' && data.holdMs >= 0
         ? Math.min(data.holdMs, 10000)
         : PRESENTATION_DEFAULT_HOLD_MS;
@@ -885,10 +1024,68 @@ function setSpeaking(v) {
     }
 }
 
+var presentationSequence = 0;
+
+window.releasePresentationSurface = function() {
+    if (window.__qiuqiuLive2dDisposed) return;
+    window.__qiuqiuLive2dDisposed = true;
+    if (window.qLipSync) window.qLipSync.dispose();
+    speaking = false;
+    presentationHoldUntil = 0;
+    modeUntil = 0;
+    holdToken++;
+    pendingExpression = null;
+    pendingMotion = null;
+    pendingPresentationState = null;
+    surfaceIntervals.forEach(clearInterval);
+    surfaceIntervals = [];
+    if (idleTimer) clearTimeout(idleTimer);
+    window.removeEventListener('resize', resizeModel);
+    if (model) {
+        try { model.destroy(); } catch (_) {}
+        model = null;
+    }
+    if (app) {
+        try { app.destroy(false, {children: true}); } catch (_) {}
+    }
+};
+
+window.applyPresentationState = function(data) {
+    if (window.__qiuqiuLive2dDisposed || !data) return;
+    if (typeof data.sequence === 'number') {
+        if (data.sequence < presentationSequence) return;
+        presentationSequence = data.sequence;
+    }
+    if (!model || !mapReady) {
+        pendingPresentationState = data;
+        return;
+    }
+    pendingPresentationState = null;
+    currentMode = 'idle';
+    modeUntil = 0;
+    presentationHoldUntil = 0;
+    holdToken++;
+    if (data.expression) setExpression(data.expression);
+    if (data.motion) playMotion(data.motion, data.holdLastFrame === true);
+    armPresentationHold(data);
+    setSpeaking(data.speaking === true);
+};
+
 window.addEventListener('message', function(event) {
     if (event.source !== window.parent) return;
     var data = event.data;
     if (!data || typeof data.type !== 'string') return;
+    if (data.type === 'qiuqiu-live2d-release') {
+        window.releasePresentationSurface();
+        return;
+    }
+    if (window.__qiuqiuLive2dDisposed) return;
+    if (data.type === 'qiuqiu-live2d-words') {
+        if (window.qLipSync && window.qLipSync.queueWords) {
+            window.qLipSync.queueWords(data.text || '', data.wordTimestamps || [], data.pcmBase64 || '');
+        }
+        return;
+    }
     if (data.type === 'qiuqiu-live2d-audio') {
         if (window.qLipSync) window.qLipSync.queue(data.audio);
         return;
@@ -896,22 +1093,11 @@ window.addEventListener('message', function(event) {
     if (data.type === 'qiuqiu-live2d-lipsync') {
         if (!window.qLipSync) return;
         if (data.command === 'start') window.qLipSync.start();
-        else window.qLipSync.stop();
+        else { window.qLipSync.stop(); if (window.qLipSync.stopWords) window.qLipSync.stopWords(); }
         return;
     }
     if (data.type !== 'qiuqiu-live2d-state') return;
-    if (data.expression) setExpression(data.expression);
-    if (data.motion) {
-        // holdLastFrame rides on the backend presentation apply
-        // (live2d-engine-swap 6.3): acts rows carrying the slot freeze the
-        // motion's last frame until the ReturnMode decay or the next apply.
-        if (actionMap[data.motion]) performAction(data.motion, data.holdLastFrame === true);
-        else playMotion(data.motion, data.holdLastFrame === true);
-    }
-    // Arm the hold before the speaking update so the mode reset below cannot
-    // erase a hold this same apply just started (ADR-0007 ownership).
-    armPresentationHold(data);
-    setSpeaking(data.speaking === true);
+    window.applyPresentationState(data);
 });
 
 var mouth = { open: 0, form: 0, funnel: 0, stretch: 0 };
@@ -929,12 +1115,12 @@ function applyMouth() {
     } catch(e) {}
 }
 
-setInterval(function() {
+surfaceInterval(function() {
     if (!model) return;
     var target = { open: 0, form: 0, funnel: 0, stretch: 0 };
     if (speaking) {
         var q = window.qLipSync;
-        var viseme = q ? q.sample() : null;
+        var viseme = (q && q.sampleWords ? q.sampleWords() : null) || (q ? q.sample() : null);
         var envelope = viseme || (q ? q.sampleEnvelope() : null);
         if (viseme) {
             target = viseme;

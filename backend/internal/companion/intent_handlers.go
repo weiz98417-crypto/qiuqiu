@@ -295,12 +295,25 @@ func (a *Agent) handlePersonalShare(t *userTurn) (intentHandling, error) {
 
 func (a *Agent) handleSmalltalk(t *userTurn) (intentHandling, error) {
 	h := newIntentHandling()
+	if reply, ok := a.tryLiveFootballQuery(t.ctx, t.req, t.trace); ok {
+		h.allowRealize = false
+		h.deterministicReason = "live_football_policy"
+		t.trace.Reason = ReasonEncyclopediaLiveData
+		h.reply = reply
+		return h, nil
+	}
 	h.reply = smalltalkFallbackReply(t.req.Text)
 	return h, nil
 }
 
 func (a *Agent) handleUnknownTurn(t *userTurn) (intentHandling, error) {
 	h := newIntentHandling()
+	if reply, ok := a.tryEncyclopediaAnswer(t.ctx, t.req, t.trace); ok {
+		h.allowRealize = false
+		h.deterministicReason = "encyclopedia_policy"
+		h.reply = reply
+		return h, nil
+	}
 	h.reply = "这句我没接明白，你换个说法？"
 	return h, nil
 }
@@ -371,27 +384,38 @@ func (a *Agent) handleKnowledgeQuestion(t *userTurn) (intentHandling, error) {
 	ctx, req, trace := t.ctx, t.req, t.trace
 	h.allowRealize = false
 	h.deterministicReason = "knowledge_policy"
-	if a.knowledge == nil {
+	if a.knowledge == nil && a.encyclopedia == nil && a.liveQuerier == nil {
 		h.reply = "知识库还没接上，这块我先不敢乱说。"
 		return h, nil
 	}
-	state := a.lifecycleStates.state(req.UserID)
-	state.Advance()
-	candidates := a.knowledge.SearchTopN(ctx, req.Text, knowledgeCandidateDepth)
-	kept := knowledge.Select(candidates, state, knowledge.SelectOptions{
-		Seed: knowledgeLifecycleSeed(req.UserID),
-	})
-	if len(kept) == 0 || kept[0].Entry.Confidence < knowledge.MinConfidence {
-		h.reply = "这个我还真不敢乱说，等我把功课补上再答你。"
+	if a.knowledge != nil {
+		state := a.lifecycleStates.state(req.UserID)
+		state.Advance()
+		candidates := a.knowledge.SearchTopN(ctx, req.Text, knowledgeCandidateDepth)
+		kept := knowledge.Select(candidates, state, knowledge.SelectOptions{
+			Seed: knowledgeLifecycleSeed(req.UserID),
+		})
+		// Q17 裁决：策展高置信（>= 0.75，或无百科层时沿用原 MinConfidence 0.6）优先逐字采信。
+		minCurated := knowledge.MinConfidence
+		if a.encyclopedia != nil && CuratedPriorityConfidence > minCurated {
+			minCurated = CuratedPriorityConfidence
+		}
+		if len(kept) > 0 && kept[0].Entry.Confidence >= minCurated {
+			entry := kept[0].Entry
+			trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: ToolCallKnowledgeAnswer, Args: map[string]string{
+				"entryId":    entry.ID,
+				"confidence": strconv.FormatFloat(entry.Confidence, 'f', 2, 64),
+			}})
+			trace.Reason = ReasonKnowledgeAnswered
+			h.reply = entry.Answer
+			return h, nil
+		}
+	}
+	if encReply, ok := a.tryEncyclopediaAnswer(ctx, req, trace); ok {
+		h.reply = encReply
 		return h, nil
 	}
-	entry := kept[0].Entry
-	trace.ToolCalls = append(trace.ToolCalls, ToolCall{Name: ToolCallKnowledgeAnswer, Args: map[string]string{
-		"entryId":    entry.ID,
-		"confidence": strconv.FormatFloat(entry.Confidence, 'f', 2, 64),
-	}})
-	trace.Reason = ReasonKnowledgeAnswered
-	h.reply = entry.Answer
+	h.reply = "这个我还真不敢乱说，等我把功课补上再答你。"
 	return h, nil
 }
 

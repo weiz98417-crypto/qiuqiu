@@ -1,7 +1,22 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qiuqiu/services/audio_player_native.dart';
+import 'package:qiuqiu/services/session_cancellation.dart';
 
 void main() {
+  test('native playback cancellation prevents initializing the audio engine',
+      () async {
+    final player = AudioPlayerService();
+    final cancellation = SessionCancellation()..cancel();
+    final states = <AudioState>[];
+    final subscription = player.stateStream.listen(states.add);
+    await player.playEncoded(Uint8List.fromList([1, 2]),
+        mime: 'audio/wav', cancellation: cancellation);
+    await player.dispose();
+    await subscription.cancel();
+    expect(states, isEmpty);
+  });
   test('lifecycle releases the previous source on replace and is idempotent',
       () async {
     final released = <String>[];

@@ -24,6 +24,7 @@ import (
 
 // OpsEventWire 是 /ws/ops 下行的事件形状：裁剪发生在序列化之前。
 type OpsEventWire struct {
+	ID            string `json:"id"`
 	Type          string `json:"type"`
 	Kind          string `json:"kind"`
 	MatchID       string `json:"matchId"`
@@ -39,6 +40,7 @@ type OpsEventWire struct {
 // 取 latencyMs（唯一廉价可得延迟的 kind），载荷本身不下发。
 func trimOpsEvent(event interaction.Event) OpsEventWire {
 	wire := OpsEventWire{
+		ID:            event.ID,
 		Type:          "ops_event",
 		Kind:          string(event.Kind),
 		MatchID:       event.MatchID,
@@ -72,6 +74,22 @@ type OpsStream struct {
 // 可比较，可直接作 map 键；测试用假件），避免 OpsStream 依赖具体连接类型。
 type websocketWriter interface {
 	WriteJSON(msg interface{}) error
+}
+
+// Data writes own their deadline; control-frame heartbeats cannot leave a stale
+// deadline on the next event or race with JSON writes.
+type opsSocketWriter struct {
+	conn *websocket.Conn
+	mu   sync.Mutex
+}
+
+func (writer *opsSocketWriter) WriteJSON(value interface{}) error {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if err := writer.conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	return writer.conn.WriteJSON(value)
 }
 
 // NewOpsStream 建流；Run 启动泵（测试可先注入假件再 Run，或不起泵直接
@@ -166,6 +184,14 @@ func (l *observingLedger) ListUser(ctx context.Context, userID string, limit int
 	return l.inner.ListUser(ctx, userID, limit)
 }
 
+func (l *observingLedger) ListRecent(ctx context.Context, limit int) ([]interaction.Event, error) {
+	reader, ok := l.inner.(interaction.RecentLedger)
+	if !ok {
+		return nil, interaction.ErrSnapshotUnavailable
+	}
+	return reader.ListRecent(ctx, limit)
+}
+
 // 可选接口转发：调用方对 ledger 做 PageableLedger/SnapshotLedger/
 // MatchSnapshotLedger 类型断言（交互分页与 trace 投影），包装器若不转发
 // 会把这些能力藏掉（session-isolation eval 实测 500）。内层不支持时返回
@@ -208,8 +234,9 @@ func handleOpsStream(hub *ws.Hub, stream *OpsStream) http.HandlerFunc {
 		if err := conn.WriteJSON(map[string]string{"type": "welcome", "stream": "ops"}); err != nil {
 			return
 		}
-		stream.Attach(conn)
-		defer stream.Detach(conn)
+		writer := &opsSocketWriter{conn: conn}
+		stream.Attach(writer)
+		defer stream.Detach(writer)
 
 		readDone := make(chan struct{})
 		go func() {
@@ -228,8 +255,7 @@ func handleOpsStream(hub *ws.Hub, stream *OpsStream) http.HandlerFunc {
 			case <-readDone:
 				return
 			case <-pingTicker.C:
-				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
 					return
 				}
 			}

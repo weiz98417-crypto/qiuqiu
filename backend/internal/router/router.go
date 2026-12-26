@@ -23,7 +23,7 @@ import (
 // router layer entirely and the agent keeps today's keyword-miss behavior.
 const (
 	DefaultBaseURL = "https://api.xiaomimimo.com/v1"
-	DefaultModel   = "mimo-v2.5"
+	DefaultModel   = "mimo-v2.6-flash"
 	DefaultTimeout = 6 * time.Second
 	fallbackKeyEnv = "MIMO_API_KEY"
 )

@@ -1,0 +1,688 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "球球｜当前代码架构总览",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/weiz98417-crypto/qiuqiu.git",
+      "revision": "435659041130602fab09a4a23ac6c9be110d5550"
+    },
+    "viewBox": [
+      1390,
+      740
+    ],
+    "views": [
+      {
+        "id": "current-turn",
+        "label": "陪看轮次",
+        "focus": [
+          "fan-client",
+          "session-runtime",
+          "companion-agent",
+          "response-delivery"
+        ],
+        "note": "用户先调度后调用 Agent.Plan；赛事由连接事件泵门控、规划后调度。Director 决策，Guard 守边界；Router / Realizer 按分支与配置使用。文字与表现先发，整段 TTS 后发。"
+      },
+      {
+        "id": "fact-authority",
+        "label": "事实与运营",
+        "focus": [
+          "operations-console",
+          "sports-sources",
+          "match-authority",
+          "companion-agent",
+          "curated-knowledge"
+        ],
+        "note": "同场切源先停旧源；稳定窗或运营裁决形成公开事实。赛事经连接事件泵触发 Agent；Agent 读取公开事实，用户未核实主张只写 Observation；事实变化可触发观察补答。"
+      },
+      {
+        "id": "memory-and-state",
+        "label": "关系与记忆",
+        "focus": [
+          "companion-agent",
+          "memory-journal",
+          "memobase-provider",
+          "domain-storage"
+        ],
+        "note": "Director 关系状态独立于长期记忆。Go 记忆模块维护本地画像覆盖、话题与反思，并通过 HTTP 调用可选 Memobase；后者是独立服务，使用专用 PostgreSQL 和 Redis 画像缓存 / 用户队列 / 用户锁，不能与主 PG 混画。手记也读取公开事实。"
+      },
+      {
+        "id": "delivery-recovery",
+        "label": "投递与恢复",
+        "focus": [
+          "session-runtime",
+          "response-delivery",
+          "domain-storage",
+          "privacy-lifecycle",
+          "memobase-provider"
+        ],
+        "note": "订阅展开生成提醒，经 Scheduler 直投，绕过 Agent。回执分写投递与互动账本，并反馈关系；Trace 本体不直接改写。仅关键文字可恢复。删除栅栏清理本地与 Memobase，在线核验专用 PG / Redis / 在途工作。"
+      },
+      {
+        "id": "voice-status",
+        "label": "语音现状与换代",
+        "focus": [
+          "fan-client",
+          "session-runtime",
+          "response-delivery"
+        ],
+        "note": "MiMo ASR/TTS；本地 TTS 可选。Native 可选 LiveKit v0.4.1-intl 文本 EOU 396MB，Web 未接远程 EOU。Smart Turn v3.2 音频 8MB 待评测。"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [
+      50,
+      100
+    ],
+    "cols": 4,
+    "cellW": 250,
+    "cellH": 94,
+    "gapX": 94,
+    "gapY": 120
+  },
+  "components": [
+    {
+      "id": "operations-console",
+      "type": "frontend",
+      "label": "React 运营台",
+      "sublabel": "赛事 · 策展 · 恢复 · 观测",
+      "row": 0,
+      "col": 0,
+      "sources": [
+        {
+          "path": "console/src/App.tsx",
+          "line": 64,
+          "label": "运营路由"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 745,
+          "label": "鉴权与领域入口"
+        },
+        {
+          "path": "backend/cmd/server/ops_stream.go",
+          "line": 20,
+          "label": "只读元数据观测"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "sports-sources",
+      "type": "external",
+      "label": "受控赛事来源",
+      "sublabel": "ESPN / API-Sports · 回放",
+      "row": 0,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 353,
+          "label": "赛事来源装配"
+        },
+        {
+          "path": "backend/internal/datasource/manager.go",
+          "line": 294,
+          "label": "同场先停旧源再切换"
+        },
+        {
+          "path": "backend/internal/datasource/stability.go",
+          "line": 126,
+          "label": "稳定窗确认条件"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "match-authority",
+      "type": "backend",
+      "label": "赛事事实与观察协调",
+      "sublabel": "公开投影 · 冲突 · Outbox",
+      "row": 0,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/internal/matchstate/fact_ledger.go",
+          "line": 304,
+          "label": "公开事实准入"
+        },
+        {
+          "path": "backend/internal/companion/boundary.go",
+          "line": 100,
+          "label": "用户工具禁止修改事实"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 650,
+          "label": "事实变化与观察跟进"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "curated-knowledge",
+      "type": "backend",
+      "label": "策展知识",
+      "sublabel": "检索 · 筛选 · 原文答复",
+      "row": 0,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 437,
+          "label": "配置装配数据库或 YAML"
+        },
+        {
+          "path": "backend/internal/companion/intent_handlers.go",
+          "line": 369,
+          "label": "确定性知识回答"
+        },
+        {
+          "path": "backend/internal/companion/knowledge_trigger.go",
+          "line": 71,
+          "label": "赛事引用与限频"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "fan-client",
+      "type": "frontend",
+      "label": "Flutter 用户端",
+      "sublabel": "采集 · 字幕 · Live2D · 播放",
+      "row": 1,
+      "col": 0,
+      "sources": [
+        {
+          "path": "client/lib/screens/match_screen.dart",
+          "line": 170,
+          "label": "控制器与执行宿主"
+        },
+        {
+          "path": "client/lib/services/session_execution.dart",
+          "line": 9,
+          "label": "会话副作用与取消"
+        },
+        {
+          "path": "client/lib/services/web_recorder.dart",
+          "line": 107,
+          "label": "Web 远程 EOU 未接入"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "session-runtime",
+      "type": "backend",
+      "label": "实时会话与主动调度",
+      "sublabel": "ASR · 回执 · 订阅 · 提醒",
+      "row": 1,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/cmd/server/watchconnection.go",
+          "line": 611,
+          "label": "转写、赛事泵与回执"
+        },
+        {
+          "path": "backend/cmd/server/user_turn_execution.go",
+          "line": 68,
+          "label": "用户先调度再规划"
+        },
+        {
+          "path": "backend/cmd/server/watchconnection.go",
+          "line": 1100,
+          "label": "三类回执分账落地"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "companion-agent",
+      "type": "backend",
+      "label": "Agent 轮次编排",
+      "sublabel": "Director · Guard · 可选 LLM",
+      "row": 1,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/internal/companion/agent.go",
+          "line": 620,
+          "label": "确定性 / Router / Realizer"
+        },
+        {
+          "path": "backend/internal/companion/types.go",
+          "line": 125,
+          "label": "真实输出 TurnPlan"
+        },
+        {
+          "path": "backend/internal/relationship/director.go",
+          "line": 62,
+          "label": "关系决策与 CAS"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "response-delivery",
+      "type": "backend",
+      "label": "统一投递",
+      "sublabel": "文字表现先发 · 整段 TTS",
+      "row": 1,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/internal/conversation/response_delivery.go",
+          "line": 243,
+          "label": "先文字再整段语音"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 881,
+          "label": "MiMo 语音供给"
+        },
+        {
+          "path": "backend/internal/tts/supply.go",
+          "line": 118,
+          "label": "可选本地供给切换"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "privacy-lifecycle",
+      "type": "security",
+      "label": "用户数据生命周期",
+      "sublabel": "导出 · 删除栅栏 · 远端核验",
+      "row": 2,
+      "col": 0,
+      "sources": [
+        {
+          "path": "backend/cmd/server/privacy_api.go",
+          "line": 60,
+          "label": "导出与异步删除"
+        },
+        {
+          "path": "backend/internal/privacy/service.go",
+          "line": 136,
+          "label": "用户写入屏障"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 623,
+          "label": "队列清理与远端擦除"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "memobase-provider",
+      "type": "external",
+      "label": "Memobase 记忆服务",
+      "sublabel": "专用 PostgreSQL / Redis",
+      "row": 2,
+      "col": 2,
+      "sources": [
+        {
+          "path": "docker-compose.yml",
+          "line": 94,
+          "end_line": 160,
+          "label": "主 Redis 与 Memobase 专用存储"
+        },
+        {
+          "path": "deploy/memobase/privacy.py",
+          "line": 293,
+          "label": "画像缓存、用户队列与锁"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 288,
+          "label": "Go HTTP 适配器"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "memory-journal",
+      "type": "backend",
+      "label": "长期记忆与球友手记",
+      "sublabel": "画像 · 话题 · 召回 · 反思",
+      "row": 2,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 565,
+          "label": "本地状态与可选 Memobase"
+        },
+        {
+          "path": "backend/internal/companion/memory_observers.go",
+          "line": 29,
+          "label": "落账后观察与召回"
+        },
+        {
+          "path": "backend/cmd/server/journal_service.go",
+          "line": 96,
+          "label": "读取事实与画像"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    },
+    {
+      "id": "domain-storage",
+      "type": "database",
+      "label": "PostgreSQL 域存储",
+      "sublabel": "各域状态 · 独立账本",
+      "row": 2,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 474,
+          "label": "互动账本与关系存储"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 694,
+          "label": "持久化投递账本"
+        },
+        {
+          "path": "backend/internal/config/config.go",
+          "line": 257,
+          "label": "生产持久化，开发可内存"
+        }
+      ],
+      "size": [
+        250,
+        94
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "client-uplink",
+      "from": "fan-client",
+      "to": "session-runtime",
+      "label": "HTTP / WS",
+      "variant": "emphasis"
+    },
+    {
+      "id": "runtime-planning",
+      "from": "session-runtime",
+      "to": "companion-agent",
+      "label": "轮次 / 投递观察",
+      "variant": "emphasis"
+    },
+    {
+      "id": "planned-delivery",
+      "from": "companion-agent",
+      "to": "response-delivery",
+      "label": "TurnPlan",
+      "variant": "emphasis",
+      "labelAt": [
+        1035,
+        398
+      ]
+    },
+    {
+      "id": "client-presentation",
+      "from": "response-delivery",
+      "to": "fan-client",
+      "label": "WS：文字 / 表现 / 音频",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "via": [
+        [
+          1368,
+          361
+        ],
+        [
+          1368,
+          714
+        ],
+        [
+          25,
+          714
+        ],
+        [
+          25,
+          361
+        ]
+      ],
+      "labelAt": [
+        1050,
+        714
+      ]
+    },
+    {
+      "id": "source-fact-ingest",
+      "from": "sports-sources",
+      "to": "match-authority",
+      "label": "接入 / 稳定窗"
+    },
+    {
+      "id": "operator-fact-control",
+      "from": "operations-console",
+      "to": "match-authority",
+      "label": "鉴权裁决 / 托管",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top"
+    },
+    {
+      "id": "operator-knowledge",
+      "from": "operations-console",
+      "to": "curated-knowledge",
+      "label": "鉴权策展",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top"
+    },
+    {
+      "id": "public-fact-context",
+      "from": "match-authority",
+      "to": "companion-agent",
+      "label": "事实读取 / 观察跟进",
+      "variant": "security",
+      "labelAt": [
+        920,
+        290
+      ]
+    },
+    {
+      "id": "knowledge-context",
+      "from": "curated-knowledge",
+      "to": "companion-agent",
+      "label": "答复 / 赛事引用"
+    },
+    {
+      "id": "agent-memory-seam",
+      "from": "companion-agent",
+      "to": "memory-journal",
+      "label": "观察 / 召回 / 画像",
+      "labelAt": [
+        690,
+        476
+      ],
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "memory-local-state",
+      "from": "memory-journal",
+      "to": "domain-storage",
+      "label": "素材 / 话题 / 手记",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          519,
+          666
+        ],
+        [
+          1207,
+          666
+        ]
+      ],
+      "labelAt": [
+        950,
+        666
+      ]
+    },
+    {
+      "id": "delivery-evidence",
+      "from": "response-delivery",
+      "to": "domain-storage",
+      "label": "投递状态 / 媒体交付",
+      "labelAt": [
+        1207,
+        422
+      ]
+    },
+    {
+      "id": "privacy-session-close",
+      "from": "privacy-lifecycle",
+      "to": "session-runtime",
+      "label": "断连 / 写栅栏",
+      "variant": "security",
+      "labelAt": [
+        275,
+        500
+      ]
+    },
+    {
+      "id": "match-session-events",
+      "from": "match-authority",
+      "to": "session-runtime",
+      "label": "赛事事件订阅",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "runtime-direct-delivery",
+      "from": "session-runtime",
+      "to": "response-delivery",
+      "label": "Scheduler 直投提醒",
+      "fromSide": "left",
+      "toSide": "right",
+      "via": [
+        [
+          369,
+          361
+        ],
+        [
+          369,
+          682
+        ],
+        [
+          1348,
+          682
+        ],
+        [
+          1348,
+          361
+        ]
+      ],
+      "labelAt": [
+        950,
+        682
+      ]
+    },
+    {
+      "id": "client-receipt-ledgers",
+      "from": "session-runtime",
+      "to": "domain-storage",
+      "label": "展示确认 / 播放实报",
+      "fromSide": "left",
+      "toSide": "bottom",
+      "via": [
+        [
+          337,
+          361
+        ],
+        [
+          337,
+          638
+        ],
+        [
+          1207,
+          638
+        ]
+      ],
+      "labelAt": [
+        950,
+        638
+      ]
+    },
+    {
+      "id": "memory-provider-http",
+      "from": "memory-journal",
+      "to": "memobase-provider",
+      "label": "HTTP 记忆接口"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "orange",
+      "title": "真实运行边界",
+      "items": [
+        "Go 单进程；Memobase 独立 PG / Redis",
+        "主 redis 已配置；本版 Go 未发现消费"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "关键分支",
+      "items": [
+        "Director 保留；确定性答复与可选 LLM 并存",
+        "提醒绕过 Agent；回执与有限文字恢复已实现"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "语音现状与迁移",
+      "items": [
+        "Native 可选 LiveKit 文本 EOU 396MB；Web 未接",
+        "Smart Turn v3.2 音频 8MB 待评测、影子运行"
+      ]
+    }
+  ]
+}

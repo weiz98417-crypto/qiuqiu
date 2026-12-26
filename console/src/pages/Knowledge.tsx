@@ -80,14 +80,14 @@ export default function Knowledge() {
   const [pageSize, setPageSize] = useState(20);
 
   const list = useAsync<KnowledgeList>(
-    () =>
+    (signal) =>
       knowledgeApi.list({
         q: q || undefined,
         status: status || undefined,
         due: dueReview ? 'review' : undefined,
         page,
         pageSize,
-      }),
+      }, signal),
     [q, status, dueReview, page, pageSize],
   );
 

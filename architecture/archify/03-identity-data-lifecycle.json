@@ -1,0 +1,608 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "球球｜03 身份、权限与用户数据生命周期",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/weiz98417-crypto/qiuqiu.git",
+      "revision": "435659041130602fab09a4a23ac6c9be110d5550"
+    },
+    "viewBox": [
+      1395,
+      825
+    ],
+    "views": [
+      {
+        "id": "identity",
+        "label": "匿名与账号",
+        "focus": [
+          "client",
+          "session"
+        ],
+        "note": "默认设备匿名；注册绑定当前主体，登录切换到已有账号，两者先要有效会话。密码存 Argon2id。登出撤销会话并回到设备匿名，不合并数据；删除完成后同设备取得新主体。"
+      },
+      {
+        "id": "user-access",
+        "label": "用户数据归属",
+        "focus": [
+          "session",
+          "user-api",
+          "admission"
+        ],
+        "note": "身份取 claims.Subject；WS 校验 Origin 与 user:chat，用户数据接口（含修改、导出、删除）用 user:read。导出仅本地主库并去除凭证秘密；无 Bearer 可凭随机 jobId 查删除状态，返回隐藏 userID。"
+      },
+      {
+        "id": "operator-access",
+        "label": "运营授权边界",
+        "focus": [
+          "operator-auth",
+          "operator-api"
+        ],
+        "note": "director 有四类权限，auditor 仅读证据；临时密码未更换的 JWT 无 scopes。个人令牌查表撤销即时生效，JWT 按签名和到期核验。无运营记录才用 APP_TOKEN 兼容路径；/mcp 不继承兼容旁路。"
+      },
+      {
+        "id": "deletion-barriers",
+        "label": "受理、屏障与本地清理",
+        "focus": [
+          "admission",
+          "registry",
+          "local",
+          "status"
+        ],
+        "note": "独立登记先于主库墓碑；受理成功才断开 WS、忘记 WatchSession。会话核验、读取守卫、WithUser 外写锁与事务/触发器防回写；逐个租约清理进程参与者和 27 张用户表，保留公共比赛事实。失败保留屏障重试。"
+      },
+      {
+        "id": "remote-and-restore",
+        "label": "远端证明与备份恢复",
+        "focus": [
+          "remote-fence",
+          "remote-data",
+          "proof",
+          "registry",
+          "status"
+        ],
+        "note": "历史曾配置 Memobase 就必须清远端，未知历史阻断完成。验收同 UUID 的 erasure.v1、completed/fenced、任务/业务行/Redis 键均为零及用户 GET 404。备份隔离 replay/verify，重验现场与稳定水位后人工切流。"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [
+      55,
+      95
+    ],
+    "cols": 4,
+    "cellW": 250,
+    "cellH": 100,
+    "gapX": 105,
+    "gapY": 150
+  },
+  "components": [
+    {
+      "id": "client",
+      "type": "frontend",
+      "label": "Flutter 用户身份",
+      "sublabel": "设备匿名 · 注册 · 登录 · 登出",
+      "row": 0,
+      "col": 0,
+      "sources": [
+        {
+          "path": "client/lib/services/session_service.dart",
+          "line": 1,
+          "label": "客户端身份与令牌管理"
+        },
+        {
+          "path": "backend/cmd/server/session_api.go",
+          "line": 45,
+          "label": "账号入口先核验当前会话"
+        },
+        {
+          "path": "docs/adr/0020-end-user-login-credential-seam.md",
+          "line": 1,
+          "label": "账号绑定和匿名优先决策"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "session",
+      "type": "security",
+      "label": "用户会话与主体",
+      "sublabel": "HMAC 访问令牌 · 刷新轮换 · 吊销",
+      "row": 0,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/internal/auth/session.go",
+          "line": 237,
+          "label": "会话与生命周期认证"
+        },
+        {
+          "path": "backend/internal/auth/session.go",
+          "line": 297,
+          "label": "刷新重用吊销原会话"
+        },
+        {
+          "path": "backend/internal/ws/handler.go",
+          "line": 168,
+          "label": "WebSocket 主体和作用域"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "user-api",
+      "type": "backend",
+      "label": "用户数据接口",
+      "sublabel": "user:read · 私有数据 · 导出 · 删除",
+      "row": 0,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/cmd/server/privacy_api.go",
+          "line": 28,
+          "label": "用户权限及 jobId 状态例外"
+        },
+        {
+          "path": "backend/cmd/server/portrait_api.go",
+          "line": 1,
+          "label": "主体所属画像读写"
+        },
+        {
+          "path": "backend/internal/privacy/postgres.go",
+          "line": 101,
+          "label": "本地主库导出与秘密过滤"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "admission",
+      "type": "security",
+      "label": "删除受理与访问屏障",
+      "sublabel": "HTTP 202 · 墓碑 · 断连取消",
+      "row": 0,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/internal/privacy/service.go",
+          "line": 186,
+          "label": "登记先行及删除请求锁"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 689,
+          "label": "断开连接并忘记会话"
+        },
+        {
+          "path": "backend/internal/privacy/jobs_pg.go",
+          "line": 38,
+          "label": "WithUser 外写锁和检查"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "operator-auth",
+      "type": "security",
+      "label": "独立运营身份",
+      "sublabel": "HS256 JWT · 个人令牌 · 角色",
+      "row": 1,
+      "col": 0,
+      "sources": [
+        {
+          "path": "backend/cmd/server/operator_auth.go",
+          "line": 62,
+          "label": "运营凭证与兼容分支"
+        },
+        {
+          "path": "backend/internal/operatorauth/operatorauth.go",
+          "line": 51,
+          "label": "director / auditor 作用域"
+        },
+        {
+          "path": "backend/internal/consoleauth/jwt.go",
+          "line": 20,
+          "label": "JWT 到期与签名验证"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "operator-api",
+      "type": "backend",
+      "label": "运营数据权限",
+      "sublabel": "赛事与用户管理 · 证据 · 幂等审计",
+      "row": 1,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/cmd/server/console_api.go",
+          "line": 178,
+          "label": "路由分级授权"
+        },
+        {
+          "path": "backend/cmd/server/operator_write_api.go",
+          "line": 1,
+          "label": "受控写入的幂等和审计"
+        },
+        {
+          "path": "backend/cmd/server/console_domain_recovery.go",
+          "line": 134,
+          "label": "删除任务恢复的权限入口"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "registry",
+      "type": "database",
+      "label": "独立删除登记与任务",
+      "sublabel": "持久义务 · 租约 · 隔离恢复水位",
+      "row": 1,
+      "col": 2,
+      "sources": [
+        {
+          "path": "backend/internal/privacy/registry.go",
+          "line": 17,
+          "label": "独立登记和远端配置历史"
+        },
+        {
+          "path": "backend/internal/privacy/jobs_pg.go",
+          "line": 47,
+          "label": "主库删除任务租约"
+        },
+        {
+          "path": "backend/cmd/privacyctl/main.go",
+          "line": 123,
+          "label": "隔离 replay / verify 和水位"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "local",
+      "type": "backend",
+      "label": "进程与主库清理",
+      "sublabel": "队列/缓存 · 27 张用户表 · 提交守卫",
+      "row": 1,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/internal/privacy/participants.go",
+          "line": 10,
+          "label": "用户数据清理清单"
+        },
+        {
+          "path": "backend/internal/privacy/jobs_pg.go",
+          "line": 72,
+          "label": "事务锁和逐用户清理"
+        },
+        {
+          "path": "backend/cmd/server/main.go",
+          "line": 623,
+          "label": "记忆队列参与者与远端装配"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "status",
+      "type": "backend",
+      "label": "任务完成与失败重试",
+      "sublabel": "online_complete · failed 保留屏障",
+      "row": 2,
+      "col": 0,
+      "sources": [
+        {
+          "path": "backend/internal/privacy/service.go",
+          "line": 316,
+          "label": "完成登记或失败重试"
+        },
+        {
+          "path": "backend/internal/privacy/jobs_pg.go",
+          "line": 117,
+          "label": "租约完成资格及重试"
+        },
+        {
+          "path": "backend/cmd/server/privacy_api.go",
+          "line": 28,
+          "label": "凭 jobId 查询删除状态"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "proof",
+      "type": "security",
+      "label": "远端完成证明",
+      "sublabel": "fenced · 三项归零 · 用户 GET 404",
+      "row": 2,
+      "col": 1,
+      "sources": [
+        {
+          "path": "backend/internal/memory/memobase_delete.go",
+          "line": 44,
+          "label": "erasure.v1 与现场验收"
+        },
+        {
+          "path": "backend/internal/privacy/service.go",
+          "line": 111,
+          "label": "历史配置义务不能绕过"
+        },
+        {
+          "path": "backend/cmd/privacyctl/main.go",
+          "line": 197,
+          "label": "恢复不能沿用旧 completed"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "remote-data",
+      "type": "database",
+      "label": "Memobase 专用存储",
+      "sublabel": "PostgreSQL 用户数据 · Redis 用户键",
+      "row": 2,
+      "col": 2,
+      "sources": [
+        {
+          "path": "deploy/memobase/privacy.py",
+          "line": 279,
+          "label": "业务行和用户 Redis 键清理"
+        },
+        {
+          "path": "deploy/memobase/privacy.py",
+          "line": 327,
+          "label": "清理复核后完成墓碑"
+        },
+        {
+          "path": "docker-compose.yml",
+          "line": 102,
+          "label": "Memobase 专属数据服务"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    },
+    {
+      "id": "remote-fence",
+      "type": "security",
+      "label": "Memobase 执行屏障",
+      "sublabel": "墓碑 · 排空在途任务 · 防止晚写",
+      "row": 2,
+      "col": 3,
+      "sources": [
+        {
+          "path": "backend/internal/memory/memobase_delete.go",
+          "line": 23,
+          "label": "HTTP 删除且不创建用户"
+        },
+        {
+          "path": "deploy/memobase/privacy.py",
+          "line": 188,
+          "label": "执行租约和检查点"
+        },
+        {
+          "path": "deploy/memobase/privacy_schema.sql",
+          "line": 15,
+          "label": "远端写入触发器"
+        }
+      ],
+      "size": [
+        250,
+        100
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "用户主体与数据入口",
+      "wraps": [
+        "client",
+        "session",
+        "user-api",
+        "admission"
+      ],
+      "pad": 18
+    },
+    {
+      "kind": "security-group",
+      "label": "运营主体与分级权限",
+      "wraps": [
+        "operator-auth",
+        "operator-api"
+      ],
+      "pad": 18
+    },
+    {
+      "kind": "region",
+      "label": "删除持久任务",
+      "wraps": [
+        "registry",
+        "local"
+      ],
+      "pad": 18
+    },
+    {
+      "kind": "region",
+      "label": "远端核验与任务结果",
+      "wraps": [
+        "status",
+        "proof",
+        "remote-data",
+        "remote-fence"
+      ],
+      "pad": 18
+    }
+  ],
+  "connections": [
+    {
+      "id": "client-session",
+      "from": "client",
+      "to": "session",
+      "label": "签发 / 轮换",
+      "variant": "security"
+    },
+    {
+      "id": "session-user",
+      "from": "session",
+      "to": "user-api",
+      "label": "主体 / scope",
+      "variant": "security"
+    },
+    {
+      "id": "request-deletion",
+      "from": "user-api",
+      "to": "admission",
+      "label": "DELETE data",
+      "variant": "emphasis"
+    },
+    {
+      "id": "operator-scopes",
+      "from": "operator-auth",
+      "to": "operator-api",
+      "label": "逐路由授权",
+      "variant": "security"
+    },
+    {
+      "id": "durable-deletion",
+      "from": "admission",
+      "to": "registry",
+      "label": "登记 / 持久任务",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "claim-cleanup",
+      "from": "registry",
+      "to": "local",
+      "label": "租约领取",
+      "variant": "emphasis"
+    },
+    {
+      "id": "remote-obligation",
+      "from": "local",
+      "to": "remote-fence",
+      "label": "必需远端清理",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelAt": [
+        1245,
+        560
+      ]
+    },
+    {
+      "id": "remote-purge",
+      "from": "remote-fence",
+      "to": "remote-data",
+      "label": "排空后清理",
+      "variant": "emphasis"
+    },
+    {
+      "id": "remote-evidence",
+      "from": "remote-data",
+      "to": "proof",
+      "label": "现场证明",
+      "variant": "security"
+    },
+    {
+      "id": "verified-finish",
+      "from": "proof",
+      "to": "status",
+      "label": "核验后完成",
+      "variant": "emphasis"
+    },
+    {
+      "id": "local-only",
+      "from": "local",
+      "to": "status",
+      "label": "确证从未配置远端",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [
+        [
+          1245,
+          480
+        ],
+        [
+          180,
+          480
+        ]
+      ]
+    },
+    {
+      "id": "failure-retry",
+      "from": "status",
+      "to": "registry",
+      "label": "failed 再领取",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "读图方式",
+      "items": [
+        "上排：用户访问；中排左：运营授权",
+        "右侧向下再向左：删除执行与核验"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "防回流层次",
+      "items": [
+        "认证、读守卫、外写锁、提交触发器及断连取消",
+        "远端崩溃遗留 claim 仅确认原 runtime 停止后受控回收"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "完成范围",
+      "items": [
+        "在线完成与备份最迟淘汰日期分开",
+        "用户导出/删除 API 已实现，Flutter 尚未接隐私界面"
+      ]
+    }
+  ]
+}

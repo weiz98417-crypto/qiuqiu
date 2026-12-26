@@ -33,6 +33,31 @@ func TestMockClientIsDeterministicFake(t *testing.T) {
 	}
 }
 
+func TestMockClientDetectsWAVMimeType(t *testing.T) {
+	audio := []byte("RIFFxxxxWAVEfmt ")
+	result, err := NewMockClient(audio).Synthesize(context.Background(), "你好", VoiceOpts{})
+	if err != nil {
+		t.Fatalf("mock Synthesize error: %v", err)
+	}
+	if result.MimeType != "audio/wav" {
+		t.Fatalf("WAV mock MIME = %q, want audio/wav", result.MimeType)
+	}
+
+	var stream []StreamChunk
+	err = NewMockClient(audio).SynthesizeStreamDetailed(context.Background(), "你好", VoiceOpts{}, func(chunk StreamChunk) error {
+		stream = append(stream, chunk)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("mock SynthesizeStreamDetailed error: %v", err)
+	}
+	for _, chunk := range stream {
+		if chunk.MimeType != "audio/wav" {
+			t.Fatalf("WAV stream MIME = %q, want audio/wav", chunk.MimeType)
+		}
+	}
+}
+
 // 流式位变现役（voice-streaming-delivery）：mock 替身回放单分片，未配置
 // 的真实客户端同步返回 ErrNotConfigured。
 func TestSynthesizeStreamChannels(t *testing.T) {

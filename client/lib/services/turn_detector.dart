@@ -396,8 +396,8 @@ typedef TurnQuerySender = bool Function(Map<String, dynamic> message);
 ///   null 下探静默档；
 /// - 结论消费：结论绑定其判定时的文本，文本不变期间持续有效——链每次
 ///   咨询都取到同一结论（false 反复否决不重发请求，true 判完后话轮收口）；
-///   partial 文本更新即作废（重询带新文本）；utteranceId 关联，错话轮的
-///   迟到结果丢弃；
+///   partial 文本更新即作废（重询带新文本）；utteranceId + 每次独立的
+///   queryId 关联，错话轮、超时旧查询及重复结果均丢弃；
 /// - 挂起保险：同文本连续否决达到 [maxFalseVerdicts] 后本话轮放弃远程
 ///   判定（null 下探静默档）——防止模型误判把话轮无限挂起；
 /// - 降级：isComplete=null（服务端未配置/失败）与发送失败在话轮内粘滞
@@ -435,6 +435,9 @@ class RemoteTurnModel {
   bool? _verdict;
   // 在途查询对应的文本快照：迟到 turn_result 与当前文本不一致即丢弃。
   String? _inFlightQueryText;
+  String? _inFlightQueryId;
+  // 不随话轮重置，防止同一 utteranceId 被重新绑定时复用旧查询标识。
+  int _querySequence = 0;
   int _falseRepeats = 0;
   bool _queryInFlight = false;
   bool _unavailable = false;
@@ -468,44 +471,47 @@ class RemoteTurnModel {
     }
     final text = _text.trim();
     if (text.isEmpty) return null;
+    final queryId = 'turn:${++_querySequence}';
+    _inFlightQueryId = queryId;
+    _inFlightQueryText = text;
+    _queryInFlight = true;
+    _timeoutTimer?.cancel();
+    _timeoutTimer = Timer(queryTimeout, () => _resolveQueryTimeout(queryId));
     final sent = send({
       'type': 'turn_query',
       'utteranceId': _utteranceId,
+      'queryId': queryId,
       'text': text,
     });
     _lastQueryAtMs = nowMs;
     if (!sent) {
       // WS 不可达：本话轮放弃远程判定（音频同样没在流），null 粘滞。
+      _clearInFlight();
       _unavailable = true;
       return null;
     }
-    // 记录在途查询的文本代次：partial 更新后迟到的旧文本结论必须在
-    // acceptResult 处作废（结论绑定判定时文本的契约对在途竞态同样成立）。
-    _inFlightQueryText = text;
-    _queryInFlight = true;
-    _timeoutTimer?.cancel();
-    _timeoutTimer = Timer(queryTimeout, _resolveQueryTimeout);
     return null;
   }
 
-  /// turn_result 下行回填：utteranceId 不匹配的迟到结果丢弃；查询发出后
-  /// 文本已被 partial 更新的迟到结论一并丢弃（按旧文本提前截断新话轮）；
-  /// isComplete=null 视为模型路不可用（话轮内粘滞）。
-  void acceptResult({required String utteranceId, required bool? isComplete}) {
+  /// 只接受当前在途 utteranceId + queryId，且文本快照仍匹配的结果。
+  /// 旧服务端无 queryId 的回包不可归属，保守忽略并由超时/静默链降级。
+  /// 资格检查先于 null：迟到的不可用回报也不能污染新的在途查询。
+  void acceptResult({
+    required String utteranceId,
+    String? queryId,
+    required bool? isComplete,
+  }) {
     if (utteranceId.isEmpty || utteranceId != _utteranceId) return;
-    _timeoutTimer?.cancel();
-    _timeoutTimer = null;
-    _queryInFlight = false;
+    if (!_queryInFlight || queryId == null || queryId != _inFlightQueryId) {
+      return;
+    }
+    final queryText = _inFlightQueryText;
+    _clearInFlight();
+    if (queryText != _text.trim()) return;
     if (isComplete == null) {
       _unavailable = true;
       return;
     }
-    if (_inFlightQueryText != null && _inFlightQueryText != _text.trim()) {
-      // 旧文本的结论：丢弃，交回链上下一次咨询（按新文本重询）。
-      _inFlightQueryText = null;
-      return;
-    }
-    _inFlightQueryText = null;
     _verdict = isComplete;
   }
 
@@ -522,25 +528,32 @@ class RemoteTurnModel {
 
   /// 绑定新话轮（asr_start 时刻）：全部在途状态随之清零。
   void beginUtterance(String utteranceId) {
-    _timeoutTimer?.cancel();
-    _timeoutTimer = null;
+    _clearInFlight();
     _utteranceId = utteranceId;
     _text = '';
     _verdict = null;
     _falseRepeats = 0;
-    _queryInFlight = false;
     _unavailable = false;
     _lastQueryAtMs = null;
   }
 
-  void _resolveQueryTimeout() {
+  void _resolveQueryTimeout(String queryId) {
     // 超时未回：只按未决处理（可再询），不粘滞——可能是瞬时拥塞，
-    // 服务端恢复后下一个节流窗自动续上。
+    // 服务端恢复后下一个节流窗自动续上。旧 ID 此时失效，不能把它的
+    // 迟到回报认作同文本或新文本的下一次查询结果。
+    if (queryId != _inFlightQueryId) return;
+    _clearInFlight();
+  }
+
+  void _clearInFlight() {
+    _timeoutTimer?.cancel();
+    _timeoutTimer = null;
     _queryInFlight = false;
+    _inFlightQueryId = null;
+    _inFlightQueryText = null;
   }
 
   void dispose() {
-    _timeoutTimer?.cancel();
-    _timeoutTimer = null;
+    _clearInFlight();
   }
 }

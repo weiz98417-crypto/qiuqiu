@@ -101,9 +101,12 @@ func TestSessionAPILoginEndpoint(t *testing.T) {
 		t.Fatalf("short password status=%d", short.Code)
 	}
 
-	// 注册式登录成功 → 200，userId 与匿名会话一致。
-	ok := doSessionRequest(t, handler, http.MethodPost, "/api/sessions/login", `{"identifier":"Fan@Example.com","password":"password123"}`, bearer)
-	if ok.Code != http.StatusOK {
+	unknown := doSessionRequest(t, handler, http.MethodPost, "/api/sessions/login", `{"identifier":"Fan@Example.com","password":"password123"}`, bearer)
+	if unknown.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown login status=%d", unknown.Code)
+	}
+	ok := doSessionRequest(t, handler, http.MethodPost, "/api/sessions/register", `{"identifier":"Fan@Example.com","password":"password123"}`, bearer)
+	if ok.Code != http.StatusCreated {
 		t.Fatalf("login status=%d body=%s", ok.Code, ok.Body.String())
 	}
 	var loggedIn map[string]interface{}
@@ -112,6 +115,10 @@ func TestSessionAPILoginEndpoint(t *testing.T) {
 	}
 	if loggedIn["userId"] != anonymous["userId"] {
 		t.Fatalf("login changed userId: %v → %v", anonymous["userId"], loggedIn["userId"])
+	}
+	duplicate := doSessionRequest(t, handler, http.MethodPost, "/api/sessions/register", `{"identifier":"Fan@Example.com","password":"password123"}`, bearer)
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("duplicate registration status=%d", duplicate.Code)
 	}
 
 	// 切换路径：新设备新会话，用已绑定 identifier + 正确密码 → 200 且 userId 指向该账号。

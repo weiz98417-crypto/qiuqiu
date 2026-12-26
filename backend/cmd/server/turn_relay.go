@@ -3,7 +3,7 @@ package main
 // 轮次检测转发腿（voice-turn-detection 决策 c）：客户端 model 插槽在静默
 // 累计 600ms 起经既有 WS 发 turn_query 提前问，这里把它转发给 turn sidecar
 // （LiveKit EOU 多语版 ONNX，backend/cmd/turn-sidecar），结论以 turn_result
-// 回同一 utteranceId。纪律与气氛旁路（ambient_relay.go）同族：
+// 回同一 utteranceId/queryId。纪律与气氛旁路（ambient_relay.go）同族：
 //   - sidecar 未配置/超时/熔断一律回 isComplete:null——客户端插槽收到 null
 //     下探静默档，降级链天然闭环，客户端零特殊分支；
 //   - 转发在独立协程完成，绝不阻塞读循环（ASR 分片同路复用这条连接）；
@@ -23,6 +23,7 @@ import (
 
 	"qiuqiu/internal/companion"
 	"qiuqiu/internal/resilience"
+	"qiuqiu/internal/speech"
 )
 
 // defaultTurnSidecarTimeout 是 sidecar 调用的默认预算：提前问的窗口是
@@ -44,6 +45,16 @@ type turnSidecarClient struct {
 	baseURL    string
 	httpClient *http.Client
 	breaker    *resilience.CircuitBreaker
+	semantic   *speech.SemanticEndpointer
+}
+
+// WithSemanticEndpointer 挂载内置语义判停（规则快判 + mimo-v2.6-flash），
+// 当未配置独立 ONNX sidecar 端点时接管 turn_query。
+func (c *turnSidecarClient) WithSemanticEndpointer(ep *speech.SemanticEndpointer) *turnSidecarClient {
+	if c != nil {
+		c.semantic = ep
+	}
+	return c
 }
 
 // newTurnSidecarClient 构造指向 sidecar 的客户端；baseURL 为空表示 model
@@ -59,9 +70,9 @@ func newTurnSidecarClient(baseURL string, timeout time.Duration) *turnSidecarCli
 	}
 }
 
-// Enabled 报告 model 插槽是否配置了 sidecar 端点。
+// Enabled 报告 model 插槽是否配置了 sidecar 端点或内置语义判停器。
 func (c *turnSidecarClient) Enabled() bool {
-	return c != nil && c.baseURL != ""
+	return c != nil && (c.baseURL != "" || c.semantic != nil)
 }
 
 // turnPrediction 是 sidecar 的判定结论：probability 透传给客户端作观测。
@@ -74,6 +85,10 @@ type turnPrediction struct {
 func (c *turnSidecarClient) Predict(ctx context.Context, text string) (turnPrediction, error) {
 	if !c.Enabled() {
 		return turnPrediction{}, ErrTurnSidecarNotConfigured
+	}
+	if c.baseURL == "" && c.semantic != nil {
+		d := c.semantic.Predict(ctx, text)
+		return turnPrediction{Probability: d.Probability, IsComplete: d.IsComplete}, nil
 	}
 	now := time.Now().UTC()
 	if err := c.breaker.Allow(now); err != nil {
@@ -119,52 +134,57 @@ func (c *turnSidecarClient) Predict(ctx context.Context, text string) (turnPredi
 
 // handleTurnQuery 处理 turn_query 上行：校验后即返回，转发与下行在独立
 // 协程完成（读循环不等 sidecar）。utteranceId 为空的坏消息直接丢弃。
-func (c *watchConnection) handleTurnQuery(utteranceID, text string) {
+func (c *watchConnection) handleTurnQuery(utteranceID, queryID, text string) {
 	if utteranceID == "" {
 		return
 	}
 	sidecar := c.deps.turnSidecar
 	if sidecar == nil || !sidecar.Enabled() {
 		// 未配置端点：同步快回 null——model 插槽整体降级，静默档自决。
-		c.sendTurnResult(utteranceID, turnPrediction{}, false, 0)
+		c.sendTurnResult(utteranceID, queryID, turnPrediction{}, false, 0)
 		return
 	}
 	select {
 	case c.turnInFlight <- struct{}{}:
 	default:
 		// 在途饱和：不反压读循环，按不可用回 null（客户端下探静默档）。
-		c.sendTurnResult(utteranceID, turnPrediction{}, false, 0)
+		c.sendTurnResult(utteranceID, queryID, turnPrediction{}, false, 0)
 		return
 	}
-	go c.forwardTurnQuery(sidecar, utteranceID, text)
+	go c.forwardTurnQuery(sidecar, utteranceID, queryID, text)
 }
 
 // forwardTurnQuery 在转发协程内完成 sidecar 调用与 turn_result 下行：任何
-// 失败（超时/熔断/坏响应）都回 isComplete:null，与降级语义同形。用独立
-// 预算的 background context：连接拆除不打断在途短调用，写失败随连接消亡。
-func (c *watchConnection) forwardTurnQuery(sidecar *turnSidecarClient, utteranceID, text string) {
+// 失败（超时/熔断/坏响应）都回 isComplete:null，与降级语义同形。
+func (c *watchConnection) forwardTurnQuery(sidecar *turnSidecarClient, utteranceID, queryID, text string) {
 	defer func() { <-c.turnInFlight }()
 	startedAt := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), defaultTurnSidecarTimeout)
+	ctx, cancel := context.WithTimeout(c.connectionCtx, defaultTurnSidecarTimeout)
 	defer cancel()
 	prediction, err := sidecar.Predict(ctx, text)
+	if c.connectionCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		if !errors.Is(err, ErrTurnSidecarNotConfigured) {
 			// 只有真到达 sidecar 的失败才记日志（熔断开的快速失败不刷屏）。
 			log.Printf("turn sidecar query error: user=%q match=%q utterance=%q err=%v",
 				c.identity.Get(), c.matchID, utteranceID, err)
 		}
-		c.sendTurnResult(utteranceID, turnPrediction{}, false, time.Since(startedAt))
+		c.sendTurnResult(utteranceID, queryID, turnPrediction{}, false, time.Since(startedAt))
 		return
 	}
-	c.sendTurnResult(utteranceID, prediction, true, time.Since(startedAt))
+	c.sendTurnResult(utteranceID, queryID, prediction, true, time.Since(startedAt))
 }
 
 // sendTurnResult 下行 turn_result；resolved=false 时 isComplete 固定 null
 // （客户端插槽 null 语义=下探静默档）。结论同时进 utterance 级缓冲
-// （operations-turn-replay）：同 utterance 多问以最后一问为准，trace 诞生
+// （operations-turn-replay）：同 utterance 多问暂按最后返回结果记录，trace 诞生
 // 后由 turn_decided attach。转写文本不入日志（与 duplex_event 同纪律）。
-func (c *watchConnection) sendTurnResult(utteranceID string, prediction turnPrediction, resolved bool, elapsed time.Duration) {
+func (c *watchConnection) sendTurnResult(utteranceID, queryID string, prediction turnPrediction, resolved bool, elapsed time.Duration) {
+	if c.connectionCtx.Err() != nil {
+		return
+	}
 	decision := &companion.VoiceTurnDecision{Source: "unavailable", QueryLatencyMS: int(elapsed.Milliseconds())}
 	if resolved {
 		complete := prediction.IsComplete
@@ -177,9 +197,13 @@ func (c *watchConnection) sendTurnResult(utteranceID string, prediction turnPred
 		"utteranceId": utteranceID,
 		"isComplete":  nil,
 	}
+	// 新客户端按查询代次关联成功及 null 回报；旧客户端不传 ID 时维持旧形状。
+	if queryID != "" {
+		payload["queryId"] = queryID
+	}
 	if resolved {
 		payload["isComplete"] = prediction.IsComplete
 		payload["probability"] = prediction.Probability
 	}
-	_ = c.writer.SendJSON(payload)
+	_ = c.writer.SendJSONContext(c.connectionCtx, payload)
 }

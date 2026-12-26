@@ -353,6 +353,10 @@ type RealizationRequest struct {
 	// C3); user edits and deletion tombstones already applied in the seam.
 	// Empty renders as 无.
 	PortraitContext string
+	// AffectiveContext 是 T0-T4 衰减后活跃的情感温度记忆（主动回合已过 proactive 门控）。
+	AffectiveContext string
+	// LifePoolContext 是非赛中闲聊注入的足球迷生活池片段（赛中恒为空，<=65 字）。
+	LifePoolContext string
 	ReliableText    string
 }
 

@@ -1,0 +1,33 @@
+.console-workspace .ant-col,
+.console-workspace .ant-card,
+.console-workspace .ant-list-item-meta,
+.console-workspace .ant-list-item-meta-content {
+  min-width: 0;
+}
+
+.console-workspace .ant-table-cell,
+.console-workspace .ant-list-item-meta-title,
+.console-workspace .ant-list-item-meta-description {
+  overflow-wrap: anywhere;
+}
+
+.console-workspace .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.console-workspace .overview-citations .ant-list-item {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.console-workspace .overview-citations .ant-list-item-action {
+  margin-inline-start: 0;
+}
+
+@media (max-width: 575px) {
+  .console-workspace .ant-layout-content {
+    padding: 16px !important;
+  }
+}

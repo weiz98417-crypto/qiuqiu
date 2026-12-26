@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "deliver",
+  "type": "architecture",
+  "input": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\archify\\01-companion-decision.json",
+  "output": "E:\\Documents\\球球\\qiuqiu-master\\architecture\\showcase\\01-companion-decision.html",
+  "specification": {
+    "sha256": "334c6b7612b067f2a1365dada3f5f2e4dac2de93f3314a5e3bafce264ff9d658",
+    "bytes": 15192
+  },
+  "artifact": {
+    "sha256": "d326a0b847b6ec6ce18736407b6e772bb9f9f8b2c6e7f588ca58120c412b8583",
+    "bytes": 729969
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  },
+  "evidence": {
+    "verified": true,
+    "repository": "https://github.com/weiz98417-crypto/qiuqiu",
+    "revision": "435659041130602fab09a4a23ac6c9be110d5550",
+    "references": 30
+  }
+}

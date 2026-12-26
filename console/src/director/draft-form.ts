@@ -90,7 +90,10 @@ export function mergedDraftForSubmit(input: SubmitMergeInput): Draft {
     working = updateDraft(working, {
       type: 'set_field',
       field: 'scoreOverride',
-      value: { home: Number(form.scoreHome), away: Number(form.scoreAway) },
+      value: {
+        home: form.scoreHome.trim() ? Number(form.scoreHome) : Number.NaN,
+        away: form.scoreAway.trim() ? Number(form.scoreAway) : Number.NaN,
+      },
     });
   }
   const clockMatch = /^([0-9]{1,2}):([0-9]{1,2})$/.exec(form.occurredClock.trim());

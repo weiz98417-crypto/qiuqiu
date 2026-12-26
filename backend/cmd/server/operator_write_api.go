@@ -44,13 +44,17 @@ func decodeOperatorJSON(w http.ResponseWriter, r *http.Request, destination any)
 }
 
 func executeOperatorWrite(w http.ResponseWriter, r *http.Request, service *operatorwrite.Service, matchID, operation string, body []byte, callback operatorwrite.Operation) {
+	response, replayed, err := runOperatorWrite(r, service, matchID, operation, body, callback)
+	writeOperatorResult(w, response, replayed, err)
+}
+
+func runOperatorWrite(r *http.Request, service *operatorwrite.Service, matchID, operation string, body []byte, callback operatorwrite.Operation) (operatorwrite.Response, bool, error) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	payloadHash, err := operatorwrite.PayloadHash(r.Method, r.URL.Path, body)
 	if err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
+		return operatorwrite.Response{}, false, &operatorHTTPError{Status: http.StatusBadRequest, Message: "invalid json"}
 	}
-	response, replayed, err := service.Execute(r.Context(), operatorwrite.Request{
+	return service.Execute(r.Context(), operatorwrite.Request{
 		MatchID:     matchID,
 		Key:         key,
 		PayloadHash: payloadHash,
@@ -64,8 +68,14 @@ func executeOperatorWrite(w http.ResponseWriter, r *http.Request, service *opera
 		}
 		return response, operationErr
 	})
+}
+
+func writeOperatorResult(w http.ResponseWriter, response operatorwrite.Response, replayed bool, err error) {
 	if err != nil {
+		var httpErr *operatorHTTPError
 		switch {
+		case errors.As(err, &httpErr):
+			http.Error(w, httpErr.Message, httpErr.Status)
 		case errors.Is(err, operatorwrite.ErrKeyRequired):
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case errors.Is(err, operatorwrite.ErrConflict), errors.Is(err, operatorwrite.ErrInProgress):
@@ -85,7 +95,7 @@ func executeOperatorWrite(w http.ResponseWriter, r *http.Request, service *opera
 
 func operatorWriteIsAtomic(operation string) bool {
 	switch operation {
-	case "events.create", "events.correct", "facts.confirm", "facts.revoke", "facts.reconcile", "conflicts.resolve":
+	case "compositions.publish", "match.clock", "events.create", "events.correct", "facts.confirm", "facts.revoke", "facts.reconcile", "conflicts.resolve", "recovery.fact_outbox.retry":
 		return true
 	default:
 		return false

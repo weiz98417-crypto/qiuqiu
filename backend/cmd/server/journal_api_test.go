@@ -175,8 +175,8 @@ func TestJournalServiceMaterialGate(t *testing.T) {
 		t.Fatalf("SetConfig: %v", err)
 	}
 	service := newJournalService(store, memory.NewQueue(memory.NewMemobase(memory.MemobaseConfig{}), nil, nil), &journal.MemoryStore{}, nil)
-	if facts, _ := service.material(context.Background(), "user-1", "m-empty"); facts != nil {
-		t.Fatalf("empty ledger must not produce facts, got %+v", facts)
+	if facts, _, err := service.material(context.Background(), "user-1", "m-empty"); err != nil || facts != nil {
+		t.Fatalf("empty ledger must not produce facts, got %+v/%v", facts, err)
 	}
 	if _, _, err := store.Create("m-empty", matchstate.MatchEvent{
 		EventType: "goal", Period: "first_half", Clock: "25:00", TeamID: "home",
@@ -185,9 +185,9 @@ func TestJournalServiceMaterialGate(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	facts, portrait := service.material(context.Background(), "user-1", "m-empty")
-	if facts == nil || facts.Score != "1-0" || len(facts.Goals) != 1 {
-		t.Fatalf("facts = %+v, want ledger snapshot with goal", facts)
+	facts, portrait, err := service.material(context.Background(), "user-1", "m-empty")
+	if err != nil || facts == nil || facts.Score != "1-0" || len(facts.Goals) != 1 {
+		t.Fatalf("facts = %+v/%v, want ledger snapshot with goal", facts, err)
 	}
 	_ = portrait
 }

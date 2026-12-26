@@ -26,7 +26,9 @@ Future<_RawResponse> _rawRequest(int port, String requestTarget) async {
     if (soFar.length >= 4) {
       final list = soFar;
       for (var i = 0; i + 3 < list.length; i++) {
-        if (list[i] == 13 && list[i + 1] == 10 && list[i + 2] == 13 &&
+        if (list[i] == 13 &&
+            list[i + 1] == 10 &&
+            list[i + 2] == 13 &&
             list[i + 3] == 10) {
           // 头部结束;再看有没有消息体(content-length 或连接关闭)。
           final head = String.fromCharCodes(list.take(i).toList());
@@ -77,7 +79,10 @@ Future<_RawResponse> _rawRequest(int port, String requestTarget) async {
 
 int _findHeaderEnd(List<int> raw) {
   for (var i = 0; i + 3 < raw.length; i++) {
-    if (raw[i] == 13 && raw[i + 1] == 10 && raw[i + 2] == 13 && raw[i + 3] == 10) {
+    if (raw[i] == 13 &&
+        raw[i + 1] == 10 &&
+        raw[i + 2] == 13 &&
+        raw[i + 3] == 10) {
       return i;
     }
   }
@@ -105,6 +110,15 @@ void main() {
     expect(resp.status, HttpStatus.ok);
     expect(resp.headers['content-type'], contains('application/javascript'));
     expect(resp.body, isNotEmpty);
+  });
+
+  test('serves the shared presentation page as HTML', () async {
+    final resp = await _rawRequest(port, '/live2d-assets/live2d.html');
+    expect(resp.status, HttpStatus.ok);
+    expect(resp.headers['content-type'], contains('text/html'));
+    expect(String.fromCharCodes(resp.body),
+        contains('window.applyPresentationState'));
+    expect(String.fromCharCodes(resp.body), contains('/live2d-assets/'));
   });
 
   test('serves a binary asset as octet-stream', () async {

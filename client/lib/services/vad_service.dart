@@ -157,7 +157,10 @@ class VADService {
   VADMode _mode = VADMode.pushToTalk;
   bool _sessionActive = false;
   bool _captureActive = false;
-  bool _finishingSentence = false;
+  int? _finishingGeneration;
+  int _captureGeneration = 0;
+  Future<void> _captureOperations = Future.value();
+  Future<void>? _captureStart;
   bool _disposed = false;
   bool _audioSessionConfigured = false;
   String _selectedInputDeviceId = '';
@@ -187,51 +190,85 @@ class VADService {
   Future<void> startListening(VADMode mode) async {
     if (_disposed) return;
     if (_sessionActive && _captureActive && _mode == mode) return;
+    final pending = _captureStart;
+    if (_sessionActive && _mode == mode && pending != null) {
+      await pending;
+      return;
+    }
     _mode = mode;
     _sessionActive = true;
     _audioBuffer.clear();
-    await _startCapture();
+    if (_captureActive) return;
+    final generation = ++_captureGeneration;
+    await _startCapture(generation);
   }
 
-  Future<void> _startCapture() async {
-    if (_disposed || !_sessionActive || _captureActive) return;
-    if (!_audioSessionConfigured) {
-      final audioSession = await AudioSession.instance;
-      await audioSession.configure(const AudioSessionConfiguration.speech());
-      _audioSessionConfigured = true;
-    }
-    final permitted = await _recorder.hasPermission();
-    if (!permitted) {
-      _sessionActive = false;
-      _emit(const VADEvent.permissionDenied());
-      return;
-    }
+  bool _ownsCapture(int generation) =>
+      !_disposed && _sessionActive && generation == _captureGeneration;
 
-    _voiceActivity.reset();
-    _autoFinishGuard.reset();
-    _preRoll.clear();
-    _silenceTimer?.cancel();
-    try {
-      final stream = await _recorder.startStream(
-        voiceRecordConfig,
-      );
-      if (!_sessionActive || _disposed) {
-        await _recorder.stop();
-        return;
+  Future<void> _enqueueCaptureOperation(Future<void> Function() operation) {
+    final next = _captureOperations.then((_) => operation());
+    _captureOperations = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _startCapture(int generation) async {
+    if (!_ownsCapture(generation) || _captureActive) return;
+    final start = _enqueueCaptureOperation(() async {
+      if (!_ownsCapture(generation) || _captureActive) return;
+      try {
+        if (!_audioSessionConfigured) {
+          final audioSession = await AudioSession.instance;
+          if (!_ownsCapture(generation)) return;
+          await audioSession
+              .configure(const AudioSessionConfiguration.speech());
+          _audioSessionConfigured = true;
+          if (!_ownsCapture(generation)) return;
+        }
+        final permitted = await _recorder.hasPermission();
+        if (!_ownsCapture(generation)) return;
+        if (!permitted) {
+          _sessionActive = false;
+          _emit(const VADEvent.permissionDenied());
+          return;
+        }
+
+        _voiceActivity.reset();
+        _autoFinishGuard.reset();
+        _turnChain.reset();
+        _preRoll.clear();
+        _silenceTimer?.cancel();
+        final stream = await _recorder.startStream(voiceRecordConfig);
+        if (!_ownsCapture(generation)) {
+          // The recorder has one stream: release this obsolete start before a
+          // queued replacement can acquire it.
+          await _recorder.stop();
+          return;
+        }
+        _captureActive = true;
+        _emit(const VADEvent.listening());
+        _recordSubscription = stream.listen(
+          (pcm) {
+            if (_ownsCapture(generation)) _processAudio(pcm);
+          },
+          onError: (Object error) {
+            if (!_ownsCapture(generation)) return;
+            _emit(VADEvent.failure(error.toString()));
+            stopListening();
+          },
+        );
+      } catch (error) {
+        if (!_ownsCapture(generation)) return;
+        _sessionActive = false;
+        _captureActive = false;
+        _emit(VADEvent.failure(error.toString()));
       }
-      _captureActive = true;
-      _emit(const VADEvent.listening());
-      _recordSubscription = stream.listen(
-        _processAudio,
-        onError: (Object error) {
-          _emit(VADEvent.failure(error.toString()));
-          stopListening();
-        },
-      );
-    } catch (error) {
-      _sessionActive = false;
-      _captureActive = false;
-      _emit(VADEvent.failure(error.toString()));
+    });
+    _captureStart = start;
+    try {
+      await start;
+    } finally {
+      if (identical(_captureStart, start)) _captureStart = null;
     }
   }
 
@@ -263,9 +300,8 @@ class VADService {
     // 播放期抢断门逐帧观测（voice-duplex 1.1）：先于自动收口守卫计算决策，
     // 让「本段起音是否过门」覆盖 maxDuration 与 turn chain 两条自动路径。
     final gated = _mode == VADMode.freeTalk && _playbackCaptureEnabled;
-    final decision = gated
-        ? _playbackGate.observe(rms)
-        : PlaybackInterruptDecision.inactive;
+    final decision =
+        gated ? _playbackGate.observe(rms) : PlaybackInterruptDecision.inactive;
     if (activity.started) {
       // 起音帧定段：空闲期起音直通过门；播放期起音且门未 fired（squash
       // 压制或 armed 候选）= 回声候选段，不参与自动收口。
@@ -285,7 +321,6 @@ class VADService {
         gateFired: true,
       );
     }
-
 
     if (activity.detected) {
       _silenceTimer?.cancel();
@@ -343,26 +378,31 @@ class VADService {
   }
 
   Future<void> _finishSentence() async {
-    if (_finishingSentence || !_sessionActive) return;
-    _finishingSentence = true;
-    _silenceTimer?.cancel();
-    _silenceTimer = null;
-    await _stopCapture();
+    final generation = _captureGeneration;
+    if (!_ownsCapture(generation) || _finishingGeneration == generation) return;
+    _finishingGeneration = generation;
+    try {
+      _silenceTimer?.cancel();
+      _silenceTimer = null;
+      await _stopCapture();
+      if (!_ownsCapture(generation)) return;
 
-    final hasSpeech = _voiceActivity.hasConfirmedSpeech;
-    if (hasSpeech || _mode == VADMode.pushToTalk) {
-      _emit(const VADEvent.sentenceEnd());
-    }
-    // 话轮收口：判定链重置，等待下一个话轮（voice-turn-detection 1.3）。
-    _turnChain.reset();
+      final hasSpeech = _voiceActivity.hasConfirmedSpeech;
+      if (hasSpeech || _mode == VADMode.pushToTalk) {
+        _emit(const VADEvent.sentenceEnd());
+      }
+      // 话轮收口：判定链重置，等待下一个话轮（voice-turn-detection 1.3）。
+      _turnChain.reset();
 
-    if (_mode == VADMode.pushToTalk) {
-      _sessionActive = false;
-    } else if (_sessionActive && !_disposed) {
-      await Future<void>.delayed(const Duration(milliseconds: 160));
-      await _startCapture();
+      if (_mode == VADMode.pushToTalk) {
+        _sessionActive = false;
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+        if (_ownsCapture(generation)) await _startCapture(generation);
+      }
+    } finally {
+      if (_finishingGeneration == generation) _finishingGeneration = null;
     }
-    _finishingSentence = false;
   }
 
   void onManualStop() {
@@ -370,7 +410,9 @@ class VADService {
   }
 
   void stopListening() {
-    if (!_sessionActive && !_captureActive) return;
+    if (!_sessionActive && !_captureActive && _captureStart == null) return;
+    ++_captureGeneration;
+    _captureStart = null;
     _sessionActive = false;
     _silenceTimer?.cancel();
     _silenceTimer = null;
@@ -382,15 +424,18 @@ class VADService {
     _emit(const VADEvent.idle());
   }
 
-  Future<void> _stopCapture() async {
+  Future<void> _stopCapture() {
     _captureActive = false;
-    try {
-      await _recordSubscription?.cancel();
+    return _enqueueCaptureOperation(() async {
+      final subscription = _recordSubscription;
       _recordSubscription = null;
-      await _recorder.stop();
-    } catch (_) {
-      return;
-    }
+      try {
+        await subscription?.cancel();
+      } catch (_) {}
+      try {
+        await _recorder.stop();
+      } catch (_) {}
+    });
   }
 
   Uint8List? drainAudio() {
@@ -435,9 +480,10 @@ class VADService {
     if (_disposed) return;
     stopListening();
     _disposed = true;
+    ++_captureGeneration;
     unawaited(_eventController.close());
     unawaited(_audioChunkController.close());
-    unawaited(_recorder.dispose());
+    unawaited(_enqueueCaptureOperation(_recorder.dispose));
   }
 }
 

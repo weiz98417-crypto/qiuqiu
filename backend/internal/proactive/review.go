@@ -16,6 +16,14 @@ const (
 	ReviewExpireAfter  = 2 * time.Hour
 )
 
+// ReminderReply 按提醒类别选择确定性文案，供初次准备和执行时重查共用。
+func ReminderReply(r Reminder) string {
+	if r.Kind == KindFulltimeReview {
+		return FulltimeReviewReply(r)
+	}
+	return PreMatchReminderReply(r)
+}
+
 // FulltimeReviewReply 是复盘邀约的确定性文本：对阵事实由提醒簿拥有，
 // 不 LLM 化（与 PreMatchReminderReply 同纪律）。
 func FulltimeReviewReply(r Reminder) string {

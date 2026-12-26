@@ -23,6 +23,18 @@ export function ragCallCount(trace: TraceRow): number {
   return (trace.toolCalls ?? []).filter((call) => /knowledge|search/i.test(call.name)).length;
 }
 
+export function encyclopediaCitationsFromTrace(trace: TraceRow): Array<{ titlePath?: string; sourcePath?: string }> {
+  const call = (trace.toolCalls ?? []).find((c) => c.name === 'encyclopedia.search');
+  const raw = call?.args?.citations;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 const { Text } = Typography;
 
 export function WhyDrawer({ trace, onClose }: { trace: TraceRow | null; onClose: () => void }) {
@@ -57,6 +69,20 @@ export function WhyDrawer({ trace, onClose }: { trace: TraceRow | null; onClose:
             <Text type="secondary">球球输出</Text>
             <div>{trace.output || '—'}</div>
           </div>
+          {encyclopediaCitationsFromTrace(trace).length > 0 ? (
+            <div>
+              <Text type="secondary">百科引用资料</Text>
+              <div>
+                <Space size={4} wrap>
+                  {encyclopediaCitationsFromTrace(trace).map((c, idx) => (
+                    <Tag key={idx} color="purple">
+                      {c.titlePath || c.sourcePath}
+                    </Tag>
+                  ))}
+                </Space>
+              </div>
+            </div>
+          ) : null}
           <div>
             <Text type="secondary">时间</Text>
             <div>{fmtDateTime(trace.createdAt)}</div>

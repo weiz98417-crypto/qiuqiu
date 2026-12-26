@@ -95,20 +95,95 @@ try {
     index += 1;
   }
 
-  // 6.3 smoke on the web surface: the holdLastFrame apply must resolve
-  // without errors (the server floors the hold window; the page freezes the
-  // final frame via motionLastFrame after one pass).
-  await page.evaluate(() => {
-    window.parent === window; // page is top-level here
-    window.dispatchEvent(new MessageEvent('message', {
-      source: window, data: { type: 'qiuqiu-live2d-state', expression: 'excited', motion: 'celebrate', speaking: false, holdLastFrame: true, holdMs: 7400 },
-    }));
+  // A backend presentation hold must block the idle callback, then release
+  // immediately when a newer idle presentation preempts it.
+  const holdContract = await page.evaluate(() => {
+    const originalSetTimeout = window.setTimeout;
+    const originalMotion = window.model.motion;
+    let idleCallback;
+    let motionCalls = 0;
+    window.setTimeout = (callback, milliseconds, ...args) => {
+      if (milliseconds >= 8000 && milliseconds < 14000) idleCallback = callback;
+      return originalSetTimeout(callback, milliseconds, ...args);
+    };
+    window.model.motion = function(...args) {
+      motionCalls += 1;
+      return originalMotion.apply(this, args);
+    };
+    try {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: window, data: { type: 'qiuqiu-live2d-state', expression: 'excited', motion: 'celebrate', speaking: false, holdLastFrame: true, holdMs: 7400 },
+      }));
+      const heldMotionCalls = motionCalls;
+      if (typeof idleCallback !== 'function') throw new Error('presentation did not schedule its idle callback');
+      idleCallback();
+      return {
+        holdRemaining: window.presentationHoldUntil - Date.now(),
+        modeRemaining: window.modeUntil - Date.now(),
+        idleInterrupted: motionCalls !== heldMotionCalls,
+      };
+    } finally {
+      window.setTimeout = originalSetTimeout;
+      window.model.motion = originalMotion;
+    }
   });
+  if (holdContract.holdRemaining < 7000 || holdContract.modeRemaining < 7000 || holdContract.idleInterrupted) {
+    throw new Error(`idle interrupted the backend presentation hold: ${JSON.stringify(holdContract)}`);
+  }
   await page.waitForTimeout(4200);
-  const held = await page.evaluate(() => document.body.dataset.motion || '');
   await page.screenshot({ path: join(outDir, 'hold-last-frame-celebrate.png') });
+  const idleReturn = await page.evaluate(() => {
+    window.applyPresentationState({ sequence: 1, expression: 'idle', motion: 'idle_01', speaking: false });
+    return { holdUntil: window.presentationHoldUntil, modeUntil: window.modeUntil };
+  });
+  if (idleReturn.holdUntil !== 0 || idleReturn.modeUntil !== 0) {
+    throw new Error(`return to idle retained the preempted presentation hold: ${JSON.stringify(idleReturn)}`);
+  }
+
+  const delayed = await browser.newPage({ viewport: { width: 480, height: 720 } });
+  let releaseMap;
+  const mapReady = new Promise((resolve) => { releaseMap = resolve; });
+  await delayed.route('**/presentation-map.json', async (route) => {
+    await mapReady;
+    await route.continue();
+  });
+  await delayed.goto(`${baseUrl}/live2d.html`, { waitUntil: 'domcontentloaded' });
+  await delayed.waitForFunction('window.modelReady === true');
+  await delayed.evaluate(() => {
+    window.applyPresentationState({ sequence: 10, expression: 'happy', motion: 'hello', speaking: false });
+    window.applyPresentationState({ sequence: 11, expression: 'confused', motion: 'think', speaking: false });
+  });
+  releaseMap();
+  await delayed.waitForFunction('window.mapReady && window.pendingPresentationState === null');
+  const sequence = await delayed.evaluate(() => {
+    window.applyPresentationState({ sequence: 9, expression: 'excited', motion: 'celebrate', speaking: true });
+    return { sequence: window.presentationSequence, speaking: window.speaking };
+  });
+  if (sequence.sequence !== 11 || sequence.speaking) throw new Error('stale presentation state escaped its sequence fence');
+
+  await delayed.evaluate(() => {
+    AudioContext.prototype.decodeAudioData = () => new Promise((resolve) => { window.resolveLateDecode = resolve; });
+    window.qLipSync.queue('data:audio/wav;base64,AQ==');
+    window.qLipSync.start();
+  });
+  await delayed.waitForFunction('typeof window.resolveLateDecode === "function"');
+  await delayed.evaluate(() => {
+    window.releasePresentationSurface();
+    window.resolveLateDecode({ duration: 1, sampleRate: 1, getChannelData: () => new Float32Array([1]) });
+  });
+  await delayed.waitForTimeout(100);
+  const released = await delayed.evaluate(() => ({
+    disposed: window.__qiuqiuLive2dDisposed,
+    model: window.model,
+    intervals: window.surfaceIntervals.length,
+    envelope: window.qLipSync.sampleEnvelope(),
+  }));
+  if (!released.disposed || released.model !== null || released.intervals !== 0 || released.envelope !== null) {
+    throw new Error(`late decode or resources survived release: ${JSON.stringify(released)}`);
+  }
+  await delayed.close();
   if (!errors.length) {
-    console.log(`17-motion regression OK: ${motions.length} motions, holdLastFrame apply on ${held || 'celebrate'} resolved clean`);
+    console.log(`17-motion regression OK: ${motions.length} motions, backend hold and idle preemption passed`);
     console.log(`screenshots: ${outDir}`);
   } else {
     throw new Error(`surface errors:\n  - ${errors.join('\n  - ')}`);

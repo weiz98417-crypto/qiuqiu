@@ -175,6 +175,17 @@ test('mergedDraftForSubmit：仅比分更正落 scoreOverride，其他事件不�
   });
   assert.deepEqual(corrected.scoreOverride, { home: 2, away: 1 });
 
+  const emptyScore = mergedDraftForSubmit({
+    draft,
+    form: { ...formFromDraft(draft), scoreHome: '', scoreAway: '1', description: '核对比分', correctionReason: '核对回放' },
+    factStatus: 'confirmed',
+    fallbackSide: 'home',
+    homeTeam: '西班牙',
+    awayTeam: '德国',
+  });
+  assert.ok(Number.isNaN(emptyScore.scoreOverride.home), '空比分不能转换为 0');
+  assert.ok(model.validateDraft(emptyScore).errors.includes('请填写有效的目标比分'));
+
   const goal = mergedDraftForSubmit({
     draft: baseDraft(),
     form: { ...formFromDraft(baseDraft()), scoreHome: '9', scoreAway: '9' },

@@ -6,8 +6,8 @@ ADR-0006 的分工：本地 Interaction Ledger 保持 append-only、可重放，
 
 | 服务 | 镜像 | 说明 |
 | --- | --- | --- |
-| `memobase` | `ghcr.io/memodb-io/memobase:latest` | 容器内 8000，宿主机映射 `8019:8000`；配置挂载 `./deploy/memobase/config.yaml:/app/config.yaml` |
-| `memobase-postgres` | `postgres:16-alpine` | Memobase 专用，卷 `memobase_postgres_data`，**不与球球的 pg 共用** |
+| `memobase` | `qiuqiu-memobase:0.0.42-erasure-v1` | 固定上游 digest 加本仓库删除屏障；构建入口 `deploy/memobase/Dockerfile`，容器内 8000，宿主机映射 `8019:8000` |
+| `memobase-postgres` | `pgvector/pgvector:pg16` | Memobase 专用，卷 `memobase_postgres_data`，**不与球球的 pg 共用**；关闭嵌入时上游仍创建 vector 列 |
 | `memobase-redis` | `redis:7-alpine` | Memobase 专用，仅 compose 内网可达 |
 
 ## 环境变量
@@ -31,6 +31,7 @@ ADR-0006 的分工：本地 Interaction Ledger 保持 append-only、可重放，
 | `MEMOBASE_ENABLE_EVENT_EMBEDDING` | `false` | v1 关闭事件向量依赖（config.yaml 中同样为 false） |
 | `MEMOBASE_POSTGRES_PASSWORD` | `memobase` | 专用 Postgres 密码（服务端与数据库容器共用） |
 | `PROJECT_ID` | `qiuqiu` | Memobase 项目标识 |
+| `QIUQIU_PRIVACY_DRAIN_TIMEOUT` | `75` | 删除排空秒数，Compose 从 `MEMOBASE_PRIVACY_DRAIN_TIMEOUT_SECONDS` 读取；超时保留墓碑并返回失败 |
 
 `MEMOBASE_*` 前缀是 Memobase 官方的 env 覆盖约定（任意 config.yaml 键均可覆盖）。
 
@@ -61,6 +62,28 @@ ADR-0006 的分工：本地 Interaction Ledger 保持 append-only、可重放，
 ## 本地验证
 
 ```bash
+docker compose build memobase
 docker compose up -d memobase-postgres memobase-redis memobase
-curl -H "Authorization: Bearer $MEMOBASE_TOKEN" http://localhost:8019/healthcheck
+curl -H "Authorization: Bearer $MEMOBASE_TOKEN" http://localhost:8019/api/v1/healthcheck
 ```
+
+## 固定版本与完整删除
+
+上游固定为 `ghcr.io/memodb-io/memobase@sha256:1647d7c706434273f9b5738cadec767ff9b90af0010156198740a191a1e0262f`
+（0.0.42，revision `358c16bbc6d687937d79bc2f984a11c3be8da901`）。构建时校验 55 个相关源文件的 SHA-256；升级上游需重新审查和真实验收。
+不可混跑未补丁的实例：旧实例绕过应用屏障仍会处理缓存内容。
+
+删除先提交只含 UUID、状态和时间的持久墓碑，阻止旧 UUID 创建、读写和新模型调用；
+等待跨进程在途任务结束后清理七张用户表和 Redis 工作/画像缓存。
+球球删除参与者除了 `GET users` 的 404，还必须读取 `GET /api/v1/privacy/users/{uuid}`，
+确认 `qiuqiu.memobase-erasure.v1`、持久屏障、无在途任务、数据库与 Redis 均为零。
+超时、存储故障、未补丁服务或缺失证据都保持失败并重试。
+
+数据库连接失锁也不能作为任务结束的证明：持久操作 claim 在协程退出后才移除。
+执行进程崩溃或恢复旧备份留下 claim 时，需要独立证明对应 runtime 停止，再受控回收并重试；
+详见 [屏障与恢复合同](PRIVACY.md)。回收旗标是操作者确认，命令不会自行判断容器是否停止。
+backend 为全账号删除使用独立 90 秒 HTTP 超时，不复用交互提取的 10 秒预算。
+
+画像单槽位删除仍按本地覆盖层合同执行；上述协议针对全账号硬删除。
+协议证明受控 Memobase 在线状态，不能代替外部 LLM 供应商日志删除和备份副本淘汰。
+删除前备份必须隔离恢复，按 [部署恢复步骤](../README.md) 重放独立登记；含用户数据的副本最多保留 30 天。

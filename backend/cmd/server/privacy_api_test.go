@@ -25,6 +25,16 @@ func TestPrivacyAPIExportsAndDeletesAuthenticatedUserData(t *testing.T) {
 	}
 	privacyStore := privacy.NewMemoryStore()
 	service := privacy.NewService(privacyStore)
+	workerContext, stopWorker := context.WithCancel(context.Background())
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		service.Run(workerContext)
+	}()
+	t.Cleanup(func() {
+		stopWorker()
+		<-workerDone
+	})
 	handler := handlePrivacyAPI(manager, &config.Config{Environment: "development"}, service)
 	authorization := "Bearer " + session.AccessToken
 

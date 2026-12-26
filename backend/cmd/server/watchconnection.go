@@ -24,17 +24,19 @@ import (
 	"qiuqiu/internal/auth"
 	"qiuqiu/internal/backchannel"
 	"qiuqiu/internal/companion"
-	"qiuqiu/internal/deliverykey"
 	"qiuqiu/internal/config"
 	"qiuqiu/internal/conversation"
-	"qiuqiu/internal/useraffect"
+	"qiuqiu/internal/deliverykey"
 	"qiuqiu/internal/interaction"
 	"qiuqiu/internal/matchstate"
 	"qiuqiu/internal/memory"
 	"qiuqiu/internal/observation"
+	"qiuqiu/internal/privacy"
 	"qiuqiu/internal/proactive"
 	"qiuqiu/internal/relationship"
+	"qiuqiu/internal/speech"
 	"qiuqiu/internal/teamalign"
+	"qiuqiu/internal/useraffect"
 	"qiuqiu/internal/ws"
 
 	"github.com/gorilla/websocket"
@@ -42,19 +44,20 @@ import (
 
 // watchDeps 收集 /ws/match/ 连接处理器的全部外部依赖（原由闭包隐式捕获）。
 type watchDeps struct {
-	hub           *ws.Hub
-	matchStore    matchstate.Repository
-	traceReader   companion.TraceReader
-	watchSessions *conversation.WatchSessionRegistry
-	agent         *companion.Agent
-	tts           speechSynthesizer
-	asr           *asr.Client
-	cfg           *config.Config
-	memories      *memory.Queue
-	memoriesPrefs *memory.PostgresRecords
-	interruptions *interruptionRing
-	sessions      *auth.Manager
-	reminders     proactive.Store
+	hub              *ws.Hub
+	matchStore       matchstate.Repository
+	traceReader      companion.TraceReader
+	watchSessions    *conversation.WatchSessionRegistry
+	agent            *companion.Agent
+	tts              speechSynthesizer
+	asr              *asr.Client
+	cfg              *config.Config
+	memories         *memory.Queue
+	memoriesPrefs    *memory.PostgresRecords
+	interruptions    *interruptionRing
+	sessions         *auth.Manager
+	reminders        proactive.Store
+	reminderRecovery *proactive.ReminderRecoveryBus
 	// characterSettings 是人格互动规范的持久化状态（三入口一状态）。
 	characterSettings *relationship.CharacterSettings
 	interactionLedger interaction.Ledger
@@ -76,6 +79,7 @@ type watchDeps struct {
 	// clientHealth 是客户端语音健康遥测账本（快修 P1 观测面）：nil 即只落
 	// 结构化日志，不进观测面板。
 	clientHealth *observation.ClientHealthLedger
+	privacy      *privacy.Service
 }
 
 // watchConnection 承载一条 /ws/match/ 连接跨四相的全部状态。字段与拆分前
@@ -135,6 +139,8 @@ type watchConnection struct {
 	voiceStages *voiceStageBuffers
 
 	transcriptions *transcriptionSessions
+	userTurnsMu    sync.Mutex
+	userTurns      *userTurnExecution
 }
 
 func newWatchConnection(deps watchDeps, conn *websocket.Conn, claims auth.Claims) *watchConnection {
@@ -268,6 +274,11 @@ func handleWatchConnection(deps watchDeps) http.HandlerFunc {
 			defer unsubscribeClock()
 		}
 		defer connection.connectionCancel()
+		if deps.privacy != nil && claims.Subject != "" {
+			if err := deps.privacy.Check(r.Context(), claims.Subject); err != nil {
+				return
+			}
+		}
 		defer connection.releaseWatchSession()
 		defer connection.scheduleLookups.Cancel()
 		defer connection.drainPendingDeliveries()
@@ -288,9 +299,16 @@ func handleWatchConnection(deps watchDeps) http.HandlerFunc {
 // 退订函数（时钟流在不支持时钟仓库时为 nil）。
 func (c *watchConnection) identifyAndSubscribe(r *http.Request) (unsubscribeEvents, unsubscribeClock func()) {
 	c.matchID = r.URL.Path[len("/ws/match/"):]
-	c.matchEvents, unsubscribeEvents = c.deps.matchStore.Subscribe(c.matchID)
-	if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
-		c.clockUpdates, unsubscribeClock = clockStore.SubscribeClock(c.matchID)
+	isLounge := matchstate.IsLoungeMatch(c.matchID)
+	if isLounge {
+		// 日常「找球球聊球」虚拟房不订阅实时比赛事件/时钟流，
+		// 彻底隔离赛中主动事件触发，仅响应用户主动对话、百科、初见与提醒。
+		unsubscribeEvents = func() {}
+	} else {
+		c.matchEvents, unsubscribeEvents = c.deps.matchStore.Subscribe(c.matchID)
+		if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
+			c.clockUpdates, unsubscribeClock = clockStore.SubscribeClock(c.matchID)
+		}
 	}
 
 	c.connectionCtx, c.connectionCancel = context.WithCancel(r.Context())
@@ -305,18 +323,24 @@ func (c *watchConnection) identifyAndSubscribe(r *http.Request) (unsubscribeEven
 	c.interruptedReactions = newInterruptedReactionGuard(c.deps.interruptions)
 	c.responseDelivery = newResponseDeliveryService(c.writer, c.deps.agent, c.deps.tts, c.deliveryTracker)
 	c.firstMeeting = conversation.NewFirstMeetingCoordinator(c.deps.agent, c.responseDelivery)
-	c.scheduler = c.watchSession.Scheduler()
+	c.bindUserTurnScheduler(c.watchSession.Scheduler())
 	c.proactiveGate = conversation.NewProactiveGate()
 
+	initialSnapshot := matchstate.LoungeSnapshot()
+	if !isLounge {
+		initialSnapshot = c.deps.matchStore.PublicSnapshot(c.matchID)
+	}
 	c.writer.SendJSON(map[string]interface{}{
 		"type": "match_snapshot",
-		"data": clientSnapshot(c.deps.matchStore.PublicSnapshot(c.matchID)),
+		"data": clientSnapshot(initialSnapshot),
 	})
-	if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
-		c.writer.SendJSON(map[string]interface{}{
-			"type": "match_clock",
-			"data": clockStore.Clock(c.matchID),
-		})
+	if !isLounge {
+		if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
+			c.writer.SendJSON(map[string]interface{}{
+				"type": "match_clock",
+				"data": clockStore.Clock(c.matchID),
+			})
+		}
 	}
 	if userID := c.identity.Get(); userID != "" {
 		c.scheduleRecoveredObservations(userID)
@@ -440,7 +464,7 @@ func (c *watchConnection) scheduleRecoveredThreadTurns(userID string) {
 
 // ── 相 3：message-pump ───────────────────────────────────────────────────────
 
-// submitDueReminders 把该用户已到点的赛前提醒经同一条主动投递路径送出
+// submitDueReminders 把该用户已到点的提醒经同一条主动投递路径送出
 // （020 outbox 的连接补递腿）；送达才翻 delivered，失败留在簿里下次再试。
 func (c *watchConnection) submitDueReminders(userID string) {
 	if c.deps.reminders == nil || userID == "" {
@@ -456,7 +480,6 @@ func (c *watchConnection) submitDueReminders(userID string) {
 	now := time.Now().UTC()
 	for _, reminder := range proactive.PlanDue(pendings, now) {
 		reminder := reminder
-		reply := proactive.PreMatchReminderReply(reminder)
 		trace := companion.Trace{
 			// trace ID 即提醒 ID 的确定性投影：同一条提醒的重试投递共用
 			// 一条 trace（投递去重靠 DeliveryKey，不靠 ID）。
@@ -465,26 +488,55 @@ func (c *watchConnection) submitDueReminders(userID string) {
 			Input:     reminder.CitationCode(),
 			Intent:    companion.IntentMatchReaction,
 			Reason:    "reminder_due",
-			CreatedAt: now, Output: reply,
+			CreatedAt: now, Output: proactive.ReminderReply(reminder),
 			RelationshipDecision: &relationship.Decision{ReasonCodes: []string{"proactive_citation:" + reminder.CitationCode()}},
 		}
 		ttl := time.Until(reminder.ExpireAt)
 		c.scheduler.SubmitProactive("reminder:"+reminder.ID, conversation.UrgencyNormal, ttl, func(replyCtx context.Context, playback conversation.Playback) {
-			_, err := c.responseDelivery.Deliver(replyCtx, conversation.ResponseDeliveryRequest{
-				Reply: reply, Trace: trace,
-				Presentation: relationship.PresentationPlan{Expression: "focus", Motion: "speak", VoiceStyle: "calm", VoiceEnergy: 0.55, VoiceSpeed: 1, HoldMS: 1200, ReturnMode: "watching"},
-				Source:       "reminder", DeliveryKey: deliverykey.ForReminder(reminder.ID), Critical: false, TTL: ttl,
-			}, playback)
-			if err != nil {
-				if !errors.Is(err, context.Canceled) {
-					log.Printf("reminder delivery error: %v", err)
+			deliver := func(deliveryCtx context.Context) error {
+				latest := reminder
+				current, queryErr := c.deps.reminders.PendingForUser(deliveryCtx, userID)
+				if queryErr != nil {
+					return queryErr
 				}
-				return
+				found := false
+				for _, candidate := range current {
+					if candidate.ID == reminder.ID {
+						latest = candidate
+						found = true
+						break
+					}
+				}
+				if !found || proactive.RecoveryEligibility(latest, time.Now().UTC()) != proactive.RecoveryEligible {
+					return nil
+				}
+				latestTrace := trace
+				latestTrace.CreatedAt = time.Now().UTC()
+				latestTrace.Output = proactive.ReminderReply(latest)
+				latestTTL := time.Until(latest.ExpireAt)
+				if latestTTL <= 0 {
+					return nil
+				}
+				_, deliveryErr := c.responseDelivery.Deliver(deliveryCtx, conversation.ResponseDeliveryRequest{
+					Reply: latestTrace.Output, Trace: latestTrace,
+					Presentation: relationship.PresentationPlan{Expression: "focus", Motion: "speak", VoiceStyle: "calm", VoiceEnergy: 0.55, VoiceSpeed: 1, HoldMS: 1200, ReturnMode: "watching"},
+					Source:       "reminder", DeliveryKey: deliverykey.ForReminder(latest.ID), Critical: false, TTL: latestTTL,
+				}, playback)
+				if deliveryErr != nil {
+					return deliveryErr
+				}
+				markCtx, markCancel := context.WithTimeout(context.WithoutCancel(deliveryCtx), 3*time.Second)
+				defer markCancel()
+				return c.deps.reminders.MarkDelivered(markCtx, latest.ID)
 			}
-			markCtx, markCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer markCancel()
-			if err := c.deps.reminders.MarkDelivered(markCtx, reminder.ID); err != nil {
-				log.Printf("reminder mark delivered error: %v", err)
+			var err error
+			if c.deps.privacy != nil {
+				err = c.deps.privacy.WithUser(replyCtx, userID, deliver)
+			} else {
+				err = deliver(replyCtx)
+			}
+			if err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("reminder delivery skipped for %q", reminder.ID)
 			}
 		})
 	}
@@ -497,12 +549,22 @@ func (c *watchConnection) startReminderTicker() {
 		return
 	}
 	go func() {
+		var recovery <-chan string
+		if c.deps.reminderRecovery != nil {
+			var release func()
+			recovery, release = c.deps.reminderRecovery.Subscribe(c.identity.Get)
+			defer release()
+		}
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-c.connectionCtx.Done():
 				return
+			case <-recovery:
+				if userID := c.identity.Get(); userID != "" {
+					c.submitDueReminders(userID)
+				}
 			case <-ticker.C:
 				if userID := c.identity.Get(); userID != "" {
 					c.submitDueReminders(userID)
@@ -651,6 +713,9 @@ func (c *watchConnection) pumpMatchEvents() {
 				"snapshot":    clientSnapshot(snapshot),
 				"deliveryKey": eventKey,
 			})
+			if (ev.Publication != nil && ev.Publication.ResponseMode == "facts_only") || (ev.FormalOutcome != nil && ev.FormalOutcome.Kind == "phase") {
+				continue
+			}
 			if ev.Visibility == "public" && ev.Status == "active" {
 				if followUpCount > 0 {
 					continue
@@ -743,172 +808,11 @@ func (c *watchConnection) pumpMatchEvents() {
 	}
 }
 
-// submitUserTurn dedupes the client signal and enqueues one user turn on the
-// session scheduler; the turn runs the voice session (with in-band fact
-// refresh) and delivers the reply through the shared delivery service.
 func (c *watchConnection) submitUserTurn(userID, text, audioB64, signalID, asrProvider, timezone string) {
-	if normalizedSignalID := strings.TrimSpace(signalID); normalizedSignalID != "" {
-		signalKey := strings.Join([]string{userID, c.matchID, normalizedSignalID}, "\x00")
-		if !c.deps.submittedSignals.Claim(signalKey, time.Now()) {
-			return
-		}
-	}
 	tier, _ := c.userTalkativeness.Load().(string)
-	overrides := readPreferenceOverrides(c.connectionCtx, c.deps.characterSettings, userID)
-	turnGeneration := c.scheduleLookups.BeginTurn()
-	c.writer.SendJSON(map[string]interface{}{
-		"type":       "interrupt",
-		"expression": "listening",
-	})
-	c.userTurnActive.Store(true)
-	c.scheduler.SubmitUser(func(replyCtx context.Context, playback conversation.Playback) {
-		defer c.userTurnActive.Store(false)
-		// C2 useraffect 偏置载荷（policy-bits 4.5）：开关关/信号缺席/过期
-		// 即 nil——nil 时 policy 行为与现状逐字节一致。取用点在话轮协程内，
-		// 画像回源不挡提交主路。
-		userAffect := c.userAffectBiasPayload(userID)
-		result, err := handleVoiceTurnWithFactRefresh(
-			func() matchstate.Snapshot { return c.deps.matchStore.PublicSnapshot(c.matchID) },
-			func(turnText, turnAudio, factRefresh string) (voiceSessionResult, error) {
-				options := voiceSessionOptions{ProgressiveSchedule: true, Timezone: timezone, FactRefresh: factRefresh, Talkativeness: tier, Settings: overrides, UserAffect: userAffect}
-				if strings.TrimSpace(asrProvider) != "" {
-					return handleTranscribedVoiceSessionWithSignalIDOptions(
-						replyCtx,
-						c.deps.agent,
-						nil,
-						c.matchID,
-						userID,
-						turnText,
-						asrProvider,
-						time.Now(),
-						signalID,
-						options,
-					)
-				}
-				return handleVoiceSessionWithSignalIDOptions(replyCtx, c.deps.agent, c.deps.asr, nil, c.matchID, userID, turnText, turnAudio, time.Now(), signalID, options)
-			},
-			func(observationID string) bool {
-				if err := c.deps.agent.SuppressObservationFollowUp(replyCtx, observationID, time.Now().UTC()); err != nil {
-					log.Printf("observation in-band suppression error: %v", err)
-					return false
-				}
-				return true
-			},
-			text,
-			audioB64,
-		)
-		if err != nil {
-			state := "failed"
-			if errors.Is(err, context.Canceled) {
-				state = "interrupted"
-				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = c.observeInferredOutcome(cleanupCtx, result.Trace, userID, c.matchID, state, time.Now().UTC())
-				cleanupCancel()
-				return
-			}
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = c.observeInferredOutcome(cleanupCtx, result.Trace, userID, c.matchID, state, time.Now().UTC())
-			cleanupCancel()
-			log.Printf("companion voice reply error: %v", err)
-			if result.ASRError != "" {
-				c.writer.SendJSON(map[string]interface{}{"type": "voice_status", "state": "failed", "reason": result.ASRError})
-			}
-			return
-		}
-		if replyCtx.Err() != nil {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = c.observeInferredOutcome(cleanupCtx, result.Trace, userID, c.matchID, "interrupted", time.Now().UTC())
-			cleanupCancel()
-			return
-		}
-		if result.ASRError != "" {
-			c.writer.SendJSON(map[string]interface{}{"type": "voice_status", "state": "text_fallback", "reason": result.ASRError})
-		}
-		if strings.TrimSpace(result.Reply) == "" {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = observeReplyDelivery(cleanupCtx, c.deps.agent, result.Trace, userID, c.matchID, "skipped", time.Now().UTC())
-			cleanupCancel()
-			return
-		}
-		// 延迟分解：turn_decided = 话轮决策（含 ASR/事实刷新）完成的时刻。
-		// 同点把累计延迟与轮次结论 attach 进已落库 trace（operations-turn-
-		// replay）；audio_delivered 稍后单独补键。
-		turnDecidedAnchor := c.voiceLatencyAnchor(signalID)
-		c.logVoiceLatency("turn_decided", signalID, turnDecidedAnchor)
-		c.attachVoiceStages(result.Trace.ID, signalID, turnDecidedAnchor, nil)
-		// 用户语音情绪挂点（user-voice-affect 波1）：结论已到即时合并，
-		// 未到则登记 traceID 等结论回来事后合并（relay 内等待者模式）。
-		if c.userAffectRelay != nil {
-			c.userAffectRelay.bind(signalID, result.Trace.ID)
-		}
-		// presentation-mapping 3.2 (ADR-0007): the reply completes into a
-		// voice-session wait for the user, so the plan that rides with
-		// the reply decays to the listening pose instead of the
-		// watching focus.
-		deliveryResult, deliveryErr := c.responseDelivery.Deliver(replyCtx, conversation.ResponseDeliveryRequest{
-			Reply: result.Reply, Trace: result.Trace, Presentation: voiceWaitPresentation(result.Presentation),
-			Source: "conversation", DeliveryKey: result.Trace.ID, TTL: 30 * time.Second,
-			AfterText: func(context.Context) error {
-				if result.ScheduleLookup == nil || replyCtx.Err() != nil {
-					return nil
-				}
-				lookup := *result.ScheduleLookup
-				lookupCtx, started := c.scheduleLookups.Start(c.connectionCtx, turnGeneration, lookup.ID, lookup.ExpiresAt)
-				if !started {
-					return nil
-				}
-				go func() {
-					response, resolveErr := c.deps.agent.ResolveScheduleLookup(lookupCtx, lookup)
-					if resolveErr != nil {
-						if !errors.Is(resolveErr, context.Canceled) && !errors.Is(resolveErr, context.DeadlineExceeded) && !errors.Is(resolveErr, companion.ErrScheduleLookupExpired) {
-							log.Printf("schedule lookup error: %v", resolveErr)
-						}
-						return
-					}
-					if lookupCtx.Err() != nil || !c.scheduleLookups.IsCurrent(lookup.ID) {
-						return
-					}
-					ttl := time.Until(lookup.ExpiresAt)
-					if ttl <= 0 {
-						c.scheduleLookups.Complete(lookup.ID)
-						return
-					}
-					c.scheduler.SubmitProactive(lookup.ID, conversation.UrgencyNormal, ttl, func(resultCtx context.Context, resultPlayback conversation.Playback) {
-						if !c.scheduleLookups.Complete(lookup.ID) {
-							return
-						}
-						_, err := c.responseDelivery.Deliver(resultCtx, conversation.ResponseDeliveryRequest{
-							Reply: response.Reply, Trace: response.Trace, Presentation: response.Presentation,
-							Source: "schedule_lookup", DeliveryKey: lookup.ID, TTL: ttl,
-						}, resultPlayback)
-						if err != nil && !errors.Is(err, context.Canceled) {
-							log.Printf("schedule lookup delivery error: %v", err)
-						}
-					})
-				}()
-				return nil
-			},
-		}, playback)
-		// 延迟分解：audio_delivered = 响应投递完成（WS 路径的 TTS 合成与
-		// 音频下行都在投递服务内，此行覆盖到下行完成）。同点补 attach
-		// audio_delivered 键（operations-turn-replay）。
-		if deliveryErr == nil {
-			audioAnchor := c.voiceLatencyAnchor(signalID)
-			c.logVoiceLatency("audio_delivered", signalID, audioAnchor)
-			c.attachVoiceStages(result.Trace.ID, signalID, audioAnchor, &deliveryResult)
-		}
-		if deliveryErr != nil {
-			state := "failed"
-			if errors.Is(deliveryErr, context.Canceled) {
-				state = "interrupted"
-			}
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = c.observeInferredOutcome(cleanupCtx, result.Trace, userID, c.matchID, state, time.Now().UTC())
-			cleanupCancel()
-			if state == "failed" {
-				log.Printf("conversation response delivery error: %v", deliveryErr)
-			}
-		}
+	c.userTurnExecutor().Submit(userTurnRequest{
+		UserID: userID, Text: text, Audio: audioB64, SignalID: signalID,
+		ASRProvider: asrProvider, Timezone: timezone, Talkativeness: tier,
 	})
 }
 
@@ -1001,7 +905,7 @@ func (c *watchConnection) readMessages() {
 				identifiedUserID := c.identity.Set(str(req, "userId"))
 				c.watchSession = c.deps.watchSessions.Bind(c.watchSession, identifiedUserID, c.matchID)
 				c.deliveryTracker.BindLedger(c.watchSession.Ledger())
-				c.scheduler = c.watchSession.Scheduler()
+				c.bindUserTurnScheduler(c.watchSession.Scheduler())
 				c.scheduleRecoveredObservations(c.identity.Get())
 			}
 		case "set_talkativeness":
@@ -1059,7 +963,7 @@ func (c *watchConnection) readMessages() {
 			}
 			c.watchSession = c.deps.watchSessions.Bind(c.watchSession, userID, c.matchID)
 			c.deliveryTracker.BindLedger(c.watchSession.Ledger())
-			c.scheduler = c.watchSession.Scheduler()
+			c.bindUserTurnScheduler(c.watchSession.Scheduler())
 			// Restore the persisted 话痨程度 tier so the proactive
 			// behavior survives reconnects (C2 talkativeness wiring).
 			if c.deps.memoriesPrefs != nil {
@@ -1116,12 +1020,30 @@ func (c *watchConnection) readMessages() {
 			})
 
 		case "interrupt":
+			transcript := str(req, "transcript")
+			durationMs, _ := intField(req, "durationMs")
+			manual, hasManual := req["manual"].(bool)
+			if !hasManual && strings.TrimSpace(transcript) == "" && durationMs == 0 {
+				// 兼容既有客户端手动点击打断帧（无 transcript/durationMs 字段）
+				manual = true
+			}
+			verdict := speech.EvaluateBargeIn(transcript, durationMs, manual)
+			if !verdict.ShouldInterrupt {
+				log.Printf("barge-in filtered: user=%q match=%q transcript=%q duration_ms=%d reason=%s",
+					c.identity.Get(), c.matchID, transcript, durationMs, verdict.Reason)
+				c.writer.SendJSON(map[string]interface{}{
+					"type":   "barge_in_filtered",
+					"reason": verdict.Reason,
+				})
+				continue
+			}
 			c.scheduleLookups.Cancel()
 			c.scheduler.Interrupt()
 
 			c.writer.SendJSON(map[string]interface{}{
 				"type":       "interrupt",
 				"expression": "listening",
+				"reason":     verdict.Reason,
 			})
 
 		case "user_speech":
@@ -1288,10 +1210,10 @@ func (c *watchConnection) readMessages() {
 		case "turn_query":
 			// 轮次检测提前问（voice-turn-detection 决策 c）：客户端 model
 			// 插槽在静默累计 600ms 起咨询，服务端只做转发——sidecar 结论以
-			// turn_result 回同一 utteranceId；未配置/失败回 isComplete:null，
+			// turn_result 原样回同一 utteranceId/queryId；未配置/失败回 isComplete:null，
 			// 客户端插槽下探静默档。文本不入日志（与 duplex_event 同纪律）。
 			utteranceID := strings.TrimSpace(str(req, "utteranceId"))
-			c.handleTurnQuery(utteranceID, str(req, "text"))
+			c.handleTurnQuery(utteranceID, str(req, "queryId"), str(req, "text"))
 		}
 	}
 }
@@ -1314,7 +1236,16 @@ func (c *watchConnection) serveHeartbeat() {
 			// nil Manager 上调用会 panic（真机 E2E 2026-09-24 实测）。
 			if c.deps.sessions != nil && c.claims.Subject != "" {
 				if err := c.deps.sessions.ValidateClaims(c.connectionCtx, c.claims); err != nil {
-					c.writer.SendJSON(map[string]string{"type": "auth_error", "reason": "session expired or revoked"})
+					reason := "session_validation_unavailable"
+					switch {
+					case errors.Is(err, auth.ErrExpiredToken):
+						reason = "access_expired"
+					case errors.Is(err, auth.ErrRevoked):
+						reason = "session_revoked"
+					case errors.Is(err, auth.ErrInvalidToken):
+						reason = "session_invalid"
+					}
+					c.writer.SendJSON(map[string]string{"type": "auth_error", "reasonCode": reason})
 					c.connectionCancel()
 					return
 				}

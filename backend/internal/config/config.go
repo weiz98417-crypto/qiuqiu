@@ -17,26 +17,48 @@ import (
 )
 
 type Config struct {
-	Port                       string
-	Environment                string
-	AppToken                   string
-	SecondaryAppToken          string
-	AuthMode                   string
-	SessionSigningKey          string
-	AllowedOrigins             []string
-	DatabaseURL                string
-	RedisAddr                  string
-	MiMoAPIKey                 string
-	MiMoBaseURL                string
-	MiMoModel                  string
-	MiMoVoice                  string
+	Port              string
+	Environment       string
+	AppToken          string
+	SecondaryAppToken string
+	AuthMode          string
+	SessionSigningKey string
+	AllowedOrigins    []string
+	DatabaseURL       string
+	RedisAddr         string
+	MiMoAPIKey        string
+	MiMoBaseURL       string
+	MiMoModel         string
+	MiMoFastModel     string
+	MiMoVoice         string
+	// BreezeBlue 流式 TTS（小知音色 voc_d7fhsuhdaptx，2026-12-25 现役栈）
+	BreezeAPIKey     string
+	BreezeBaseURL    string
+	BreezeTTSModel   string
+	BreezeTTSVoice   string
+	BreezeTTSGain    float64
+	// 足球百科 RAG 嵌入与精排（默认 SiliconFlow Qwen3-0.6B，1024 维；兼容 Ollama）
+	SiliconFlowAPIKey     string
+	SiliconFlowBaseURL    string
+	EmbeddingAPIKey       string
+	RerankerBaseURL       string
+	RerankerModel         string
+	RerankerAPIKey        string
+	RerankerThreshold     float64
+	// 跨场次免费实时足球数据源（football-data.org + TheSportsDB）
+	FootballDataToken string
+	TheSportsDBKey    string
+	// MiMo 原生联网搜索热开关（日常/赛前/赛后按需，赛中禁用防剧透）
+	WebSearchEnabled bool
+	// RSS 自动抓取周期（分钟）；0 表示仅由运营台手动触发
+	RSSAutoFetchMinutes int
 	// 本地 TTS 腿（tts-supply-switch）：端点留空即本地腿整体不存在
 	// （健康探测/三态本地选项随之消失，云 API 现役）。端点形态=OpenAI
 	// 兼容 /v1/audio/speech（自托管 Fun-CosyVoice3，见 docs/deploy/local-tts.md）。
-	TTSLocalURL           string
-	TTSLocalModel         string
-	TTSLocalVoice         string
-	TTSLocalProbeSeconds  int
+	TTSLocalURL                string
+	TTSLocalModel              string
+	TTSLocalVoice              string
+	TTSLocalProbeSeconds       int
 	CompanionRealizerTimeoutMS int
 	RouterAPIKey               string
 	RouterBaseURL              string
@@ -59,6 +81,7 @@ type Config struct {
 	// 知识域（openspec/changes/knowledge-rag，ADR-0017）：策展条目目录，
 	// 留空即停用 knowledge_question 的实质回答。
 	KnowledgeDir                   string
+	DeletionRegistryDir            string
 	PrivacyRetentionDays           int
 	PendingObservationCoordination bool
 	FactLedgerPublicReads          bool
@@ -92,6 +115,7 @@ type Config struct {
 	MemobaseURL                 string
 	MemobaseToken               string
 	MemobaseExtractionTimeoutMS int
+	MemobaseFlushTimeoutMS      int
 	// ADR-0010: HS256 secret for the console human auth channel. Required
 	// once any operator password account exists (enforced at login).
 	JWTSecret string
@@ -127,15 +151,33 @@ func Load() *Config {
 		RedisAddr:                  getEnv("REDIS_ADDR", "localhost:6379"),
 		MiMoAPIKey:                 getEnv("MIMO_API_KEY", ""),
 		MiMoBaseURL:                getEnv("MIMO_BASE_URL", "https://api.xiaomimimo.com/v1"),
-		MiMoModel:                  getEnv("MIMO_MODEL", "mimo-v2.5-pro"),
+		MiMoModel:                  getEnv("MIMO_MODEL", "mimo-v2.6-pro-ultraspeed"),
+		MiMoFastModel:              getEnv("MIMO_FAST_MODEL", "mimo-v2.6-flash"),
+		BreezeAPIKey:               strings.TrimSpace(os.Getenv("BREEZE_API_KEY")),
+		BreezeBaseURL:              getEnv("BREEZE_BASE_URL", "https://api.breeze.blue"),
+		BreezeTTSModel:             getEnv("BREEZE_TTS_MODEL", "breeze-tts-2"),
+		BreezeTTSVoice:             getEnv("BREEZE_TTS_VOICE", "voc_d7fhsuhdaptx"),
+		BreezeTTSGain:              getEnvFloat("BREEZE_TTS_GAIN", 2.5),
+		SiliconFlowAPIKey:          strings.TrimSpace(os.Getenv("SILICONFLOW_API_KEY")),
+		SiliconFlowBaseURL:         getEnv("SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1"),
 		TTSLocalURL:                strings.TrimSpace(getEnv("QIUQIU_TTS_LOCAL_URL", "")),
 		TTSLocalModel:              strings.TrimSpace(getEnv("QIUQIU_TTS_LOCAL_MODEL", "")),
 		TTSLocalVoice:              strings.TrimSpace(getEnv("QIUQIU_TTS_LOCAL_VOICE", "")),
 		TTSLocalProbeSeconds:       getEnvInt("QIUQIU_TTS_LOCAL_PROBE_SECONDS", 30),
-		EmbeddingBaseURL:           strings.TrimSpace(getEnv("EMBEDDING_BASE_URL", "")),
-		EmbeddingModel:             getEnv("EMBEDDING_MODEL", "bge-m3"),
+		EmbeddingBaseURL:           strings.TrimSpace(getEnv("EMBEDDING_BASE_URL", getEnv("SILICONFLOW_BASE_URL", ""))),
+		EmbeddingModel:             getEnv("EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-0.6B"),
+		EmbeddingAPIKey:            strings.TrimSpace(getEnv("EMBEDDING_API_KEY", os.Getenv("SILICONFLOW_API_KEY"))),
+		RerankerBaseURL:            strings.TrimSpace(getEnv("RERANKER_BASE_URL", getEnv("SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1"))),
+		RerankerModel:              getEnv("RERANKER_MODEL", "Qwen/Qwen3-Reranker-0.6B"),
+		RerankerAPIKey:             strings.TrimSpace(getEnv("RERANKER_API_KEY", os.Getenv("SILICONFLOW_API_KEY"))),
+		RerankerThreshold:          getEnvFloat("RERANKER_THRESHOLD", 0.2),
+		FootballDataToken:          strings.TrimSpace(os.Getenv("FOOTBALL_DATA_TOKEN")),
+		TheSportsDBKey:             getEnv("THESPORTSDB_KEY", "123"),
+		WebSearchEnabled:           getEnvBool("WEB_SEARCH_ENABLED", true),
+		RSSAutoFetchMinutes:        getEnvInt("RSS_AUTO_FETCH_MINUTES", 0),
 		RecallDecayDays:            getEnvInt("RECALL_DECAY_DAYS", 14),
 		KnowledgeDir:               strings.TrimSpace(getEnv("KNOWLEDGE_DIR", "")),
+		DeletionRegistryDir:        strings.TrimSpace(getEnv("QIUQIU_DELETION_REGISTRY_DIR", "")),
 		MiMoVoice:                  getEnv("MIMO_VOICE", "冰糖"),
 		CompanionRealizerTimeoutMS: getEnvInt("COMPANION_REALIZER_TIMEOUT_MS", 5000),
 		RouterAPIKey:               routerConfig.APIKey,
@@ -160,13 +202,14 @@ func Load() *Config {
 		// useraffect 偏置开关（policy-bits C2 4.5，默认关）：观测先行——
 		// 信号分布非零确认后再开。关 = 偏置载荷不上话轮，policy 行为与
 		// 现状逐字节一致。
-		UserAffectPolicyBias:           getEnvBool("QIUQIU_USER_AFFECT_POLICY_BIAS", false),
-		PortraitDecayDays:              getEnvInt("PORTRAIT_DECAY_DAYS", 90),
-		PortraitShadowSlots:            splitCSV(getEnv("PORTRAIT_SHADOW_SLOTS", "basic_info/favorite_team,basic_info/favorite_player")),
-		MemobaseURL:                    getEnv("MEMOBASE_URL", "http://localhost:8019"),
-		MemobaseToken:                  strings.TrimSpace(os.Getenv("MEMOBASE_TOKEN")),
-		MemobaseExtractionTimeoutMS:    getEnvInt("MEMOBASE_EXTRACTION_TIMEOUT_MS", 10000),
-		JWTSecret:                      strings.TrimSpace(os.Getenv("QIUQIU_JWT_SECRET")),
+		UserAffectPolicyBias:        getEnvBool("QIUQIU_USER_AFFECT_POLICY_BIAS", false),
+		PortraitDecayDays:           getEnvInt("PORTRAIT_DECAY_DAYS", 90),
+		PortraitShadowSlots:         splitCSV(getEnv("PORTRAIT_SHADOW_SLOTS", "basic_info/favorite_team,basic_info/favorite_player")),
+		MemobaseURL:                 getOptionalEnv("MEMOBASE_URL", "http://localhost:8019"),
+		MemobaseToken:               strings.TrimSpace(os.Getenv("MEMOBASE_TOKEN")),
+		MemobaseExtractionTimeoutMS: getEnvInt("MEMOBASE_EXTRACTION_TIMEOUT_MS", 10000),
+		MemobaseFlushTimeoutMS:      getEnvInt("MEMOBASE_FLUSH_TIMEOUT_MS", 120000),
+		JWTSecret:                   strings.TrimSpace(os.Getenv("QIUQIU_JWT_SECRET")),
 	}
 }
 
@@ -180,6 +223,10 @@ func (c *Config) CompanionRealizerTimeout() time.Duration {
 
 func (c *Config) MemobaseExtractionTimeout() time.Duration {
 	return time.Duration(c.MemobaseExtractionTimeoutMS) * time.Millisecond
+}
+
+func (c *Config) MemobaseFlushTimeout() time.Duration {
+	return time.Duration(c.MemobaseFlushTimeoutMS) * time.Millisecond
 }
 
 // AmbientAEDTimeout 返回气氛旁路的 sidecar 调用预算（design.md：超时短，
@@ -251,6 +298,28 @@ func (c *Config) Validate() error {
 		}
 		if len(strings.TrimSpace(c.SessionSigningKey)) < 32 {
 			return fmt.Errorf("SESSION_SIGNING_KEY must be at least 32 characters")
+		}
+		databaseURL, err := url.Parse(strings.TrimSpace(c.DatabaseURL))
+		if err != nil || databaseURL.Scheme != "postgres" && databaseURL.Scheme != "postgresql" || databaseURL.Host == "" {
+			return fmt.Errorf("DATABASE_URL must be a postgres URL when APP_ENV=production")
+		}
+		if len(strings.TrimSpace(c.JWTSecret)) < 32 {
+			return fmt.Errorf("QIUQIU_JWT_SECRET must be at least 32 characters when APP_ENV=production")
+		}
+		if strings.TrimSpace(c.KnowledgeDir) == "" {
+			return fmt.Errorf("KNOWLEDGE_DIR is required when APP_ENV=production")
+		}
+		if strings.TrimSpace(c.DeletionRegistryDir) == "" {
+			return fmt.Errorf("QIUQIU_DELETION_REGISTRY_DIR is required when APP_ENV=production")
+		}
+		if len(c.AllowedOrigins) == 0 {
+			return fmt.Errorf("ALLOWED_ORIGINS is required when APP_ENV=production")
+		}
+		for _, origin := range c.AllowedOrigins {
+			parsedOrigin, parseErr := url.Parse(strings.TrimSpace(origin))
+			if parseErr != nil || parsedOrigin.Scheme != "http" && parsedOrigin.Scheme != "https" || parsedOrigin.Host == "" || parsedOrigin.Path != "" && parsedOrigin.Path != "/" || parsedOrigin.RawQuery != "" || parsedOrigin.Fragment != "" || parsedOrigin.User != nil {
+				return fmt.Errorf("ALLOWED_ORIGINS contains an invalid origin")
+			}
 		}
 	}
 	return nil
@@ -349,6 +418,13 @@ func splitCSV(value string) []string {
 func getEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func getOptionalEnv(key, fallback string) string {
+	if value, exists := os.LookupEnv(key); exists {
+		return strings.TrimSpace(value)
 	}
 	return fallback
 }

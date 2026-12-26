@@ -10,7 +10,7 @@ export const repoRoot = resolve(scriptsDir, '..', '..');
 export const backendDir = join(repoRoot, 'backend');
 
 export async function startEvalBackend({ environment = {} } = {}) {
-  const allowedOverrides = ['APP_ENV', 'AUTH_MODE', 'SESSION_SIGNING_KEY', 'QIUQIU_RUNTIME_TTS'];
+  const allowedOverrides = ['APP_ENV', 'AUTH_MODE', 'SESSION_SIGNING_KEY', 'QIUQIU_RUNTIME_TTS', 'MIMO_API_KEY', 'MIMO_BASE_URL', 'QIUQIU_DELETION_REGISTRY_DIR', 'KNOWLEDGE_DIR'];
   const environmentOverrides = Object.fromEntries(
     allowedOverrides
       .filter((name) => Object.hasOwn(environment, name))
@@ -38,6 +38,8 @@ export async function startEvalBackend({ environment = {} } = {}) {
       MIMO_API_KEY: '',
       ELEVENLABS_API_KEY: '',
       QIUQIU_RUNTIME_TTS: '0',
+      KNOWLEDGE_DIR: join(repoRoot, 'backend', 'knowledge'),
+      QIUQIU_DELETION_REGISTRY_DIR: join(repoRoot, 'artifacts', 'evals', 'deletion-registry'),
       APISPORTS_API_KEY: 'eval-api-sports-key',
       APISPORTS_BASE_URL: sportsAPI.baseUrl,
       ...environmentOverrides,
@@ -183,7 +185,8 @@ async function waitForHealth(baseUrl, timeoutMs) {
   while (Date.now() < deadline) {
     try {
       const response = await fetch(`${baseUrl}/health`);
-      if (response.ok && (await response.text()).trim() === 'ok') return;
+      const body = await response.text();
+      if (response.ok && (body.trim() === 'ok' || body.includes('"status":"alive"'))) return;
       lastError = `health returned ${response.status}`;
     } catch (error) {
       lastError = error.message;
