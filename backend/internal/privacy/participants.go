@@ -15,6 +15,7 @@ var userTables = []string{
 	"user_preferences", "portrait_overlays", "embedding_moments", "proactive_reminders",
 	"proactive_subscriptions", "user_character_settings", "user_credentials", "memory_citations",
 	"journal_entries", "memory_reflection_state", "journal_generation_tasks",
+	"user_affective_memories", "user_lifepool_cooldowns",
 }
 
 func UserDataTables() []string { return append([]string(nil), userTables...) }

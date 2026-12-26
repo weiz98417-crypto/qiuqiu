@@ -17,6 +17,7 @@ const NAV_ITEMS = [
   { key: '/console/knowledge', label: '知识条目' },
   { key: '/console/encyclopedia', label: '足球百科' },
   { key: '/console/evals', label: '评测看板' },
+  { key: '/console/persona', label: '人格与生活池' },
   // 实时运营面之观测流（operations-live-stream）：/ws/ops 只读旁路。
   { key: '/console/live', label: '直播监听' },
   // 指标观测面（operations-metrics-stack）：内嵌 Grafana 运营面板。

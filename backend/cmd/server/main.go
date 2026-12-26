@@ -50,6 +50,7 @@ import (
 	"qiuqiu/internal/ws"
 
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 )
 
@@ -484,6 +485,18 @@ func main() {
 	}
 	liveQuerier := datasource.NewLiveFootballQuerier(cfg.FootballDataToken, cfg.TheSportsDBKey)
 	webSearchClient := llm.NewWebSearchClient(cfg.MiMoBaseURL, cfg.MiMoAPIKey, cfg.MiMoFastModel, cfg.WebSearchEnabled)
+	// 情感记忆（T0-T4 半衰期 + Sleep-time 异步整合）与 84 条足球迷生活池（阶段 3）
+	var affectiveStore *memory.AffectiveStore
+	var personaPool *pgxpool.Pool
+	if cfg.DatabaseURL != "" {
+		if pPool, err := pgxpool.New(context.Background(), cfg.DatabaseURL); err == nil {
+			defer pPool.Close()
+			personaPool = pPool
+			affectiveStore = memory.NewAffectiveStoreFromPool(pPool)
+			lifePoolSvc := relationship.NewLifePoolService(pPool)
+			_ = lifePoolSvc.SeedDefaults(context.Background())
+		}
+	}
 	// 订阅簿（openspec/changes/season-subscription）：有库走 Postgres
 	//（migration 047），无库走内存实现。
 	var subscriptionStore proactive.SubscriptionStore = proactive.NewMemorySubscriptionStore()
@@ -668,6 +681,22 @@ func main() {
 
 	companionAgent.WithMemories(memoryQueue)
 	background.Go(func() { memoryQueue.Run(memoryCtx) })
+	if affectiveStore != nil {
+		background.Go(func() {
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-memoryCtx.Done():
+					return
+				case <-ticker.C:
+					cCtx, cancel := context.WithTimeout(memoryCtx, 30*time.Second)
+					_, _ = affectiveStore.RunSleepTimeConsolidation(cCtx, time.Now().UTC())
+					cancel()
+				}
+			}
+		})
+	}
 	var postMatchConsumer func(context.Context, string, string)
 	if _, persistent := journalStore.(*journal.PostgresStore); !persistent {
 		postMatchConsumer = journalService.afterPostMatch
@@ -817,6 +846,11 @@ func main() {
 	})
 	mux.Handle("/api/console/encyclopedia/", encyclopediaAPIHandler)
 	mux.Handle("/api/console/evals/", encyclopediaAPIHandler)
+	personaAPIHandler := handlePersonaAPI(personaAPI{
+		cfg: cfg, authz: authz, pool: personaPool, affectiveStore: affectiveStore,
+	})
+	mux.Handle("/api/console/persona/", personaAPIHandler)
+	mux.Handle("/api/console/memory/consolidate", personaAPIHandler)
 	// Grafana 同源反代（operations-metrics-stack）：QIUQIU_GRAFANA_URL 配
 	// 置时 /grafana/* → Grafana，console 观测页 iframe 走同源（可注 CSS
 	// 隐藏 controls chrome）。

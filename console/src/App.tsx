@@ -21,6 +21,7 @@ import LiveMonitor from './pages/LiveMonitor';
 import Knowledge from './pages/Knowledge';
 import Encyclopedia from './pages/Encyclopedia';
 import Evals from './pages/Evals';
+import Persona from './pages/Persona';
 import Observation from './pages/Observation';
 import Recovery from './pages/Recovery';
 
@@ -67,6 +68,7 @@ export default function App() {
               <Route path="/console/knowledge" element={<Knowledge />} />
               <Route path="/console/encyclopedia" element={<Encyclopedia />} />
               <Route path="/console/evals" element={<Evals />} />
+              <Route path="/console/persona" element={<Persona />} />
               <Route path="/console/live" element={<LiveMonitor />} />
               <Route path="/console/observation" element={<Observation />} />
               <Route path="/console/recovery" element={<Recovery />} />
