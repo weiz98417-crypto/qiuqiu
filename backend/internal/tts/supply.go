@@ -14,7 +14,9 @@ package tts
 
 import (
 	"context"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -54,6 +56,10 @@ type SupplySwitch struct {
 	cloud Synthesizer
 	local *LocalClient
 
+	cloudMu             sync.RWMutex
+	cloudProviders      map[string]Synthesizer
+	activeCloudProvider string
+
 	mode atomic.Value // string，三态原值
 	// localFailures 计「local/local_first 态下本地腿失败」的累计：态 b
 	// 的「保持并告警」与态 c 的回云都计数（运营观测面）。
@@ -66,13 +72,118 @@ func NewSupplySwitch(cloud Synthesizer, local *LocalClient) *SupplySwitch {
 	if cloud == nil {
 		cloud = local // 全云未配置的部署（开发环境）里本地腿也可以独自服役
 	}
-	return &SupplySwitch{cloud: cloud, local: local}
+	return &SupplySwitch{
+		cloud:          cloud,
+		local:          local,
+		cloudProviders: make(map[string]Synthesizer),
+	}
 }
 
-// cloudLeg 返回云腿；双腿皆未配置时 nil（调用方报未配置）。
+// WithCloudProvider 注册命名云供应商（如 "breeze" 主力、"mimo" 运营台手动备选），
+// 首个注册的供应商作为默认激活云腿；绝不在单句中静默切换混声。
+func (s *SupplySwitch) WithCloudProvider(name string, synth Synthesizer) *SupplySwitch {
+	if s == nil || synth == nil {
+		return s
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return s
+	}
+	s.cloudMu.Lock()
+	defer s.cloudMu.Unlock()
+	if s.cloudProviders == nil {
+		s.cloudProviders = make(map[string]Synthesizer)
+	}
+	s.cloudProviders[key] = synth
+	if s.activeCloudProvider == "" {
+		s.activeCloudProvider = key
+		s.cloud = synth
+	}
+	return s
+}
+
+// CloudProvider 返回当前激活的云端供应商标识（如 "breeze" / "mimo"）。
+func (s *SupplySwitch) CloudProvider() string {
+	if s == nil {
+		return ""
+	}
+	s.cloudMu.RLock()
+	defer s.cloudMu.RUnlock()
+	return s.activeCloudProvider
+}
+
+// AvailableCloudProviders 返回所有已配置可切换的云端供应商列表（确定性排序）。
+func (s *SupplySwitch) AvailableCloudProviders() []string {
+	if s == nil {
+		return nil
+	}
+	s.cloudMu.RLock()
+	defer s.cloudMu.RUnlock()
+	out := make([]string, 0, len(s.cloudProviders))
+	for k := range s.cloudProviders {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SetCloudProvider 手动切换当前激活的云端供应商（运营台显式操作）。
+func (s *SupplySwitch) SetCloudProvider(name string) bool {
+	if s == nil {
+		return false
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	s.cloudMu.Lock()
+	defer s.cloudMu.Unlock()
+	if _, ok := s.cloudProviders[key]; !ok {
+		return false
+	}
+	s.activeCloudProvider = key
+	return true
+}
+
+// BreezeUsageUnits 返回已注册 BreezeBlue 实例累计消耗的字符计费单位（运营观测）。
+func (s *SupplySwitch) BreezeUsageUnits() int64 {
+	if s == nil {
+		return 0
+	}
+	s.cloudMu.RLock()
+	defer s.cloudMu.RUnlock()
+	for _, synth := range s.cloudProviders {
+		if bc, ok := synth.(*BreezeClient); ok {
+			return bc.UsageUnits()
+		}
+	}
+	if bc, ok := s.cloud.(*BreezeClient); ok {
+		return bc.UsageUnits()
+	}
+	return 0
+}
+
+// SupportsSentenceStreaming 报告当前生效的语音腿是否支持逐句流式抢跑。
+func (s *SupplySwitch) SupportsSentenceStreaming() bool {
+	if s == nil {
+		return false
+	}
+	if s.Mode() != SupplyModeCloud {
+		return false
+	}
+	if cap, ok := s.cloudLeg().(interface{ SupportsSentenceStreaming() bool }); ok {
+		return cap.SupportsSentenceStreaming()
+	}
+	return false
+}
+
+// cloudLeg 返回当前激活的云腿；双腿皆未配置时 nil（调用方报未配置）。
 func (s *SupplySwitch) cloudLeg() Synthesizer {
 	if s == nil {
 		return nil
+	}
+	s.cloudMu.RLock()
+	active := s.cloudProviders[s.activeCloudProvider]
+	s.cloudMu.RUnlock()
+	if active != nil {
+		return active
 	}
 	if s.cloud == nil && s.local != nil {
 		return s.local

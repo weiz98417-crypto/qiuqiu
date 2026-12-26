@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"qiuqiu/internal/companion"
+	"qiuqiu/internal/llm"
 	"qiuqiu/internal/relationship"
+	"qiuqiu/internal/tts"
 )
 
 type ReplyDelivery struct {
@@ -25,12 +27,15 @@ type ReplyDelivery struct {
 }
 
 type AudioDelivery struct {
-	Data        []byte
-	MIME        string
-	TraceID     string
-	Source      string
-	EventID     string
-	DeliveryKey string
+	Data           []byte
+	MIME           string
+	TraceID        string
+	Source         string
+	EventID        string
+	DeliveryKey    string
+	SentenceIndex  int
+	SpokenText     string
+	WordTimestamps []tts.WordTiming
 }
 
 type DeliveryStatus struct {
@@ -47,8 +52,16 @@ type ResponseSink interface {
 }
 
 type SynthesizedAudio struct {
-	Data []byte
-	MIME string
+	Data           []byte
+	MIME           string
+	WordTimestamps []tts.WordTiming
+}
+
+// SentenceStreamingCapability 是语音合成器的可选能力声明：支持逐句流式抢跑的
+// 原生流式供应商（如 BreezeBlue）返回 true，走 SplitForStreamingTTS 逐句下发；
+// 整段供应商（如 MiMo / 本地兜底 / 测试替身）缺省返回 false，保留整段韵律。
+type SentenceStreamingCapability interface {
+	SupportsSentenceStreaming() bool
 }
 
 type ResponseAudioSynthesizer interface {
@@ -248,10 +261,25 @@ func (service *ResponseDeliveryService) Deliver(ctx context.Context, request Res
 	if ctx == nil || ctx.Err() != nil {
 		return result, context.Canceled
 	}
-	request.Reply = strings.TrimSpace(request.Reply)
+	request.Reply = llm.StripToolCallTags(request.Reply)
 	if request.Trace.ID == "" || request.Trace.UserID == "" || request.Trace.MatchID == "" || request.Reply == "" {
 		return result, errors.New("response delivery request is incomplete")
 	}
+	// 统一副语言分流：字幕剥离 [笑] 等标签，TTS 保留原始标签供原生演绎，
+	// 未显式指定表情时由标签提示补充 Live2D 表情。
+	parsedReply := tts.ParseParalinguisticTags(request.Reply)
+	displayReply := parsedReply.DisplayText
+	if displayReply == "" {
+		displayReply = parsedReply.TTSText
+	}
+	ttsReply := parsedReply.TTSText
+	if parsedReply.ExpressionHint != "" {
+		expr := strings.ToLower(strings.TrimSpace(request.Presentation.Expression))
+		if expr == "" || expr == "idle" || expr == "neutral" {
+			request.Presentation.Expression = parsedReply.ExpressionHint
+		}
+	}
+	request.Reply = displayReply
 	if request.TTL <= 0 {
 		request.TTL = 30 * time.Second
 	}
@@ -291,61 +319,91 @@ func (service *ResponseDeliveryService) Deliver(ctx context.Context, request Res
 	if service.synthesizer == nil {
 		return service.completeWithFallback(ctx, request, result, "tts unavailable", nil)
 	}
-	// 句粒度投递已降级回整段（2026-10-01 用户裁决：韵律盲测逐句 80% 嫌弃，
-	// 整段音质不可替代；见 ADR-0012 修订与 voice-streaming-delivery tasks）。
-	// 延迟代价（首响 3-7s 实测）如实接受；流式合成能力保留在
-	// tts.StreamingSynthesizer 库层，未来原生流式供应商出现可复活。
 	var acts []relationship.CommunicationAct
 	if request.Trace.RelationshipDecision != nil {
 		acts = request.Trace.RelationshipDecision.Actions
 	}
+	sentences := []string{ttsReply}
+	if cap, ok := service.synthesizer.(SentenceStreamingCapability); ok && cap.SupportsSentenceStreaming() {
+		if split := tts.SplitForStreamingTTS(ttsReply); len(split) > 0 {
+			sentences = split
+		}
+	}
+
 	synthStartedAt := time.Now()
-	audio, synthErr := service.synthesizer.SynthesizeResponse(ctx, request.Reply, request.Presentation, acts)
-	result.SynthesisMS = int(time.Since(synthStartedAt).Milliseconds())
-	if synthErr != nil {
+	audioClaimed := false
+	for idx, sentence := range sentences {
 		if ctx.Err() != nil {
 			service.interrupt(request.Trace.ID)
 			return result, ctx.Err()
 		}
-		return service.completeWithFallback(ctx, request, result, synthErr.Error(), synthErr)
+		audio, synthErr := service.synthesizer.SynthesizeResponse(ctx, sentence, request.Presentation, acts)
+		result.SynthesisMS = int(time.Since(synthStartedAt).Milliseconds())
+		if synthErr != nil {
+			if ctx.Err() != nil {
+				service.interrupt(request.Trace.ID)
+				return result, ctx.Err()
+			}
+			if !audioClaimed {
+				return service.completeWithFallback(ctx, request, result, synthErr.Error(), synthErr)
+			}
+			// 句 0 已出声：绝不中途换声源或补发 fallback，直接止损收尾。
+			break
+		}
+		if len(audio.Data) == 0 {
+			if !audioClaimed {
+				return service.completeWithFallback(ctx, request, result, "empty audio", nil)
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			service.interrupt(request.Trace.ID)
+			return result, ctx.Err()
+		}
+		if strings.TrimSpace(audio.MIME) == "" {
+			audio.MIME = "audio/mpeg"
+		}
+		result.TTSMime = audio.MIME
+		result.TTSByteCount += len(audio.Data)
+
+		if !audioClaimed {
+			// ── 加锁规划半（音频）：终态/重复判定 + AudioStarted 占位迁移。──
+			sendAudio, err := service.planAudioRound(request)
+			if err != nil {
+				return result, err
+			}
+			if !sendAudio {
+				result.Duplicate = true
+				return result, nil
+			}
+			audioClaimed = true
+		}
+
+		spokenText := tts.ParseParalinguisticTags(sentence).DisplayText
+		if spokenText == "" {
+			spokenText = sentence
+		}
+		// ── 无锁 I/O 半（音频）。──
+		if err := service.sink.DeliverAudio(ctx, AudioDelivery{
+			Data: audio.Data, MIME: audio.MIME, TraceID: request.Trace.ID, Source: request.Source,
+			EventID: request.EventID, DeliveryKey: request.DeliveryKey,
+			SentenceIndex: idx, SpokenText: spokenText, WordTimestamps: audio.WordTimestamps,
+		}); err != nil {
+			service.transition(request.Trace.ID, DeliveryFailed)
+			_ = service.recordMedia(ctx, request, audio.MIME, "failed", err.Error())
+			return result, fmt.Errorf("deliver response audio: %w", err)
+		}
+		if idx == 0 {
+			if playback != nil {
+				playback(request.Trace.ID)
+			}
+			result.AudioDelivered = true
+		}
 	}
-	if len(audio.Data) == 0 {
+	if !result.AudioDelivered {
 		return service.completeWithFallback(ctx, request, result, "empty audio", nil)
 	}
-	if ctx.Err() != nil {
-		service.interrupt(request.Trace.ID)
-		return result, ctx.Err()
-	}
-	if strings.TrimSpace(audio.MIME) == "" {
-		audio.MIME = "audio/mpeg"
-	}
-	result.TTSMime = audio.MIME
-	result.TTSByteCount = len(audio.Data)
-
-	// ── 加锁规划半（音频）：终态/重复判定 + AudioStarted 占位迁移。──
-	sendAudio, err := service.planAudioRound(request)
-	if err != nil {
-		return result, err
-	}
-	if !sendAudio {
-		result.Duplicate = true
-		return result, nil
-	}
-
-	// ── 无锁 I/O 半（音频）。──
-	if err := service.sink.DeliverAudio(ctx, AudioDelivery{
-		Data: audio.Data, MIME: audio.MIME, TraceID: request.Trace.ID, Source: request.Source,
-		EventID: request.EventID, DeliveryKey: request.DeliveryKey,
-	}); err != nil {
-		service.transition(request.Trace.ID, DeliveryFailed)
-		_ = service.recordMedia(ctx, request, audio.MIME, "failed", err.Error())
-		return result, fmt.Errorf("deliver response audio: %w", err)
-	}
-	if playback != nil {
-		playback(request.Trace.ID)
-	}
-	result.AudioDelivered = true
-	if err := service.recordMedia(ctx, request, audio.MIME, "audio_started", ""); err != nil {
+	if err := service.recordMedia(ctx, request, result.TTSMime, "audio_started", ""); err != nil {
 		return result, fmt.Errorf("record response audio delivery: %w", err)
 	}
 	return result, nil

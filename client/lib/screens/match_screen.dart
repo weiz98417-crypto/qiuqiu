@@ -178,6 +178,11 @@ class _MatchScreenState extends State<MatchScreen> {
             WidgetsBinding.instance.addPostFrameCallback((_) => send()),
         play: (audio, metadata, cancellation) async {
           if (!mounted || cancellation.isCancelled) return;
+          final spoken = metadata.spokenText?.trim() ?? '';
+          final words = metadata.wordTimestamps ?? const <Map<String, dynamic>>[];
+          if (spoken.isNotEmpty || words.isNotEmpty) {
+            _live2dKey.currentState?.queueLipSyncWords(spoken, words);
+          }
           _live2dKey.currentState
               ?.queueLipSyncAudio(audio, mime: metadata.mime);
           await _audio.playEncoded(
@@ -615,6 +620,13 @@ class _MatchScreenState extends State<MatchScreen> {
         _handleLegacyEvent(message);
         break;
       case 'voice_audio':
+        final rawTimestamps = message['wordTimestamps'];
+        final wordTimestamps = rawTimestamps is List
+            ? rawTimestamps
+                .whereType<Map>()
+                .map((item) => item.cast<String, dynamic>())
+                .toList(growable: false)
+            : null;
         _sessionController.queueAudioMetadata(
             PendingAudio(
               mime: message['mime'] as String? ?? 'audio/wav',
@@ -624,6 +636,8 @@ class _MatchScreenState extends State<MatchScreen> {
               sentenceIndex: _integer(message['sentenceIndex']),
               byteLength: _integer(message['byteLength']),
               backchannelText: message['text']?.toString(),
+              spokenText: message['spokenText']?.toString(),
+              wordTimestamps: wordTimestamps,
             ),
             source: message['source']?.toString());
         break;

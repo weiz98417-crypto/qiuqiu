@@ -67,6 +67,24 @@ export interface SearchResult {
   rerankUsed: boolean;
 }
 
+export interface EncyclopediaCitationEntry {
+  sourceKind: string;
+  sourcePath: string;
+  titlePath: string;
+  score: number;
+}
+
+export interface EncyclopediaCitationRow {
+  traceId: string;
+  matchId: string;
+  userId: string;
+  input: string;
+  rerankUsed: boolean;
+  degraded?: string;
+  citations: EncyclopediaCitationEntry[];
+  createdAt: string;
+}
+
 export interface EvalRun {
   id: string;
   suite: string;
@@ -106,6 +124,12 @@ export const encyclopediaApi = {
     api<{ deleted: boolean }>(`/api/console/encyclopedia/docs/${id}`, { method: 'DELETE' }),
   search: (q: string, topK = 4) =>
     api<SearchResult>(`/api/console/encyclopedia/search?q=${encodeURIComponent(q)}&topK=${topK}`),
+  listCitations: (matchId = '', limit = 30, signal?: AbortSignal) => {
+    const sp = new URLSearchParams();
+    if (matchId.trim()) sp.set('matchId', matchId.trim());
+    sp.set('limit', String(limit));
+    return api<{ items: EncyclopediaCitationRow[] }>(`/api/console/encyclopedia/citations?${sp.toString()}`, { signal });
+  },
   listFeeds: () => api<{ items: RSSFeed[] }>('/api/console/encyclopedia/feeds'),
   toggleFeed: (id: string, enabled: boolean) =>
     api<{ id: string; enabled: boolean }>(`/api/console/encyclopedia/feeds/${encodeURIComponent(id)}`, {

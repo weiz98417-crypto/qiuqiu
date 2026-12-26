@@ -298,12 +298,22 @@ func (c *BreezeClient) SynthesizeStream(ctx context.Context, text string, opts V
 	return ch, nil
 }
 
-// Synthesize 实现 Synthesizer 整段合成：聚合流式 24kHz PCM16 并封装标准 WAV 头。
+// SupportsSentenceStreaming 表明 BreezeBlue 24kHz 流式引擎支持首句抢跑+逐句流式下发。
+func (c *BreezeClient) SupportsSentenceStreaming() bool {
+	return c != nil && c.apiKey != ""
+}
+
+// Synthesize 实现 Synthesizer 整段合成：聚合流式 24kHz PCM16 并封装标准 WAV 头，
+// 同时完整保留原生 word_timestamps 供 Live2D lipsync-text.js 消费。
 func (c *BreezeClient) Synthesize(ctx context.Context, text string, opts VoiceOpts) (*SynthesizeResult, error) {
 	var pcmBuf bytes.Buffer
+	var timestamps []WordTiming
 	err := c.SynthesizeStreamDetailed(ctx, text, opts, func(chunk StreamChunk) error {
 		if len(chunk.Data) > 0 {
 			pcmBuf.Write(chunk.Data)
+		}
+		if len(chunk.WordTimestamps) > 0 {
+			timestamps = append(timestamps, chunk.WordTimestamps...)
 		}
 		return nil
 	})
@@ -312,8 +322,9 @@ func (c *BreezeClient) Synthesize(ctx context.Context, text string, opts VoiceOp
 	}
 	wav := WrapPCM16ToWAV(pcmBuf.Bytes(), 24000, 1)
 	return &SynthesizeResult{
-		AudioData: wav,
-		MimeType:  "audio/wav",
+		AudioData:      wav,
+		MimeType:       "audio/wav",
+		WordTimestamps: timestamps,
 	}, nil
 }
 

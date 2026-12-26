@@ -32,7 +32,8 @@ type WebSearchProvider interface {
 // EncyclopediaSynthesizer 将 Spotlighting 包裹后的检索参考资料消化成球球自然球友口语。
 // 静态系统前缀完全冻结（KV-Cache 友好），动态资料与问题放 user 尾段。
 type EncyclopediaSynthesizer struct {
-	client *llm.Client
+	client     *llm.Client
+	runtimeCtx *RuntimeContextProvider
 }
 
 func NewEncyclopediaSynthesizer(client *llm.Client) *EncyclopediaSynthesizer {
@@ -40,6 +41,13 @@ func NewEncyclopediaSynthesizer(client *llm.Client) *EncyclopediaSynthesizer {
 		return nil
 	}
 	return &EncyclopediaSynthesizer{client: client}
+}
+
+func (s *EncyclopediaSynthesizer) WithRuntimeContext(provider *RuntimeContextProvider) *EncyclopediaSynthesizer {
+	if s != nil {
+		s.runtimeCtx = provider
+	}
+	return s
 }
 
 const staticEncyclopediaSystemPrompt = `你是「球球」，用户的 AI 足球陪看数字球友。
@@ -51,12 +59,24 @@ const staticEncyclopediaSystemPrompt = `你是「球球」，用户的 AI 足球
 ` + encyclopedia.ExternalContentDisciplineRule
 
 func (s *EncyclopediaSynthesizer) Synthesize(ctx context.Context, userQuery, wrappedContext string) (string, error) {
+	return s.SynthesizeWithContext(ctx, userQuery, wrappedContext, DynamicContext{})
+}
+
+func (s *EncyclopediaSynthesizer) SynthesizeWithContext(ctx context.Context, userQuery, wrappedContext string, dyn DynamicContext) (string, error) {
 	if s == nil || s.client == nil {
 		return "", fmt.Errorf("encyclopedia synthesizer unavailable")
 	}
+	sysPrompt := staticEncyclopediaSystemPrompt
+	if s.runtimeCtx != nil {
+		sysPrompt = s.runtimeCtx.StaticSystemPrefix(ctx, staticEncyclopediaSystemPrompt)
+	}
+	userPrompt := fmt.Sprintf("参考资料：\n%s\n\n球友提问：%s\n请用自然口语回答。", wrappedContext, strings.TrimSpace(userQuery))
+	if strings.TrimSpace(dyn.AffectiveBlock) != "" {
+		userPrompt += "\n球友背景参考（仅相关时自然提及）：" + strings.TrimSpace(dyn.AffectiveBlock)
+	}
 	messages := []llm.Message{
-		{Role: "system", Content: staticEncyclopediaSystemPrompt},
-		{Role: "user", Content: fmt.Sprintf("参考资料：\n%s\n\n球友提问：%s\n请用自然口语回答。", wrappedContext, strings.TrimSpace(userQuery))},
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: userPrompt},
 	}
 	res, err := s.client.GenerateWithMessagesLimit(ctx, messages, 0.45, 220)
 	if err != nil {
@@ -163,7 +183,8 @@ func (a *Agent) tryLiveFootballQuery(ctx context.Context, req AgentBoundaryReque
 	nonce := encyclopedia.NewNonce()
 	wrapped := encyclopedia.WrapToolResult(nonce, "live_football_"+res.Kind, res.Summary)
 	if a.encyclopediaSynth != nil {
-		if spoken, sErr := a.encyclopediaSynth.Synthesize(ctx, text, wrapped); sErr == nil && spoken != "" {
+		dyn := a.dynamicTurnContext(ctx, req.UserID, req.MatchID, false, req.Now)
+		if spoken, sErr := a.encyclopediaSynth.SynthesizeWithContext(ctx, text, wrapped, dyn); sErr == nil && spoken != "" {
 			return spoken, true
 		}
 	}
@@ -200,8 +221,9 @@ func (a *Agent) tryEncyclopediaAnswer(ctx context.Context, req AgentBoundaryRequ
 			nonce := encyclopedia.NewNonce()
 			wrapped := encyclopedia.WrapKnowledge(nonce, res.Hits)
 			if a.encyclopediaSynth != nil {
+				dyn := a.dynamicTurnContext(ctx, req.UserID, req.MatchID, false, req.Now)
 				synthCtx, sCancel := context.WithTimeout(ctx, 8*time.Second)
-				spoken, sErr := a.encyclopediaSynth.Synthesize(synthCtx, req.Text, wrapped)
+				spoken, sErr := a.encyclopediaSynth.SynthesizeWithContext(synthCtx, req.Text, wrapped, dyn)
 				sCancel()
 				if sErr == nil && spoken != "" {
 					trace.Reason = ReasonEncyclopediaAnswered
@@ -232,7 +254,8 @@ func (a *Agent) tryEncyclopediaAnswer(ctx context.Context, req AgentBoundaryRequ
 			nonce := encyclopedia.NewNonce()
 			wrapped := encyclopedia.WrapToolResult(nonce, "web_search", summary)
 			if a.encyclopediaSynth != nil {
-				if spoken, sErr := a.encyclopediaSynth.Synthesize(ctx, req.Text, wrapped); sErr == nil && spoken != "" {
+				dyn := a.dynamicTurnContext(ctx, req.UserID, req.MatchID, false, req.Now)
+				if spoken, sErr := a.encyclopediaSynth.SynthesizeWithContext(ctx, req.Text, wrapped, dyn); sErr == nil && spoken != "" {
 					trace.Reason = ReasonWebSearchAnswered
 					return spoken, true
 				}
@@ -245,20 +268,10 @@ func (a *Agent) tryEncyclopediaAnswer(ctx context.Context, req AgentBoundaryRequ
 	return "", false
 }
 
-// LoungeMatchID 是日常「找球球聊球」模式的内置常驻虚拟场次 ID（Q11 裁决）。
-const LoungeMatchID = "lounge"
+// LoungeMatchID 是日常「找球球聊球」模式的内置常驻虚拟场次 ID（单一定义收敛在 matchstate）。
+const LoungeMatchID = matchstate.LoungeMatchID
 
 // IsLoungeMatch 判断是否处于无比赛日常聊球模式。
 func IsLoungeMatch(matchID string) bool {
-	return strings.EqualFold(strings.TrimSpace(matchID), LoungeMatchID)
-}
-
-// ensureMatchToolsSnapshotSafe 是日常模式快照兜底，确保 lounge 不报错。
-func loungeVirtualSnapshot() matchstate.Snapshot {
-	return matchstate.Snapshot{
-		MatchID:  LoungeMatchID,
-		HomeTeam: "球球日常客厅",
-		AwayTeam: "自由聊球",
-		Period:   "off_match",
-	}
+	return matchstate.IsLoungeMatch(matchID)
 }

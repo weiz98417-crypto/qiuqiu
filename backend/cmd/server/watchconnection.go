@@ -34,6 +34,7 @@ import (
 	"qiuqiu/internal/privacy"
 	"qiuqiu/internal/proactive"
 	"qiuqiu/internal/relationship"
+	"qiuqiu/internal/speech"
 	"qiuqiu/internal/teamalign"
 	"qiuqiu/internal/useraffect"
 	"qiuqiu/internal/ws"
@@ -298,9 +299,16 @@ func handleWatchConnection(deps watchDeps) http.HandlerFunc {
 // 退订函数（时钟流在不支持时钟仓库时为 nil）。
 func (c *watchConnection) identifyAndSubscribe(r *http.Request) (unsubscribeEvents, unsubscribeClock func()) {
 	c.matchID = r.URL.Path[len("/ws/match/"):]
-	c.matchEvents, unsubscribeEvents = c.deps.matchStore.Subscribe(c.matchID)
-	if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
-		c.clockUpdates, unsubscribeClock = clockStore.SubscribeClock(c.matchID)
+	isLounge := matchstate.IsLoungeMatch(c.matchID)
+	if isLounge {
+		// 日常「找球球聊球」虚拟房不订阅实时比赛事件/时钟流，
+		// 彻底隔离赛中主动事件触发，仅响应用户主动对话、百科、初见与提醒。
+		unsubscribeEvents = func() {}
+	} else {
+		c.matchEvents, unsubscribeEvents = c.deps.matchStore.Subscribe(c.matchID)
+		if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
+			c.clockUpdates, unsubscribeClock = clockStore.SubscribeClock(c.matchID)
+		}
 	}
 
 	c.connectionCtx, c.connectionCancel = context.WithCancel(r.Context())
@@ -318,15 +326,21 @@ func (c *watchConnection) identifyAndSubscribe(r *http.Request) (unsubscribeEven
 	c.bindUserTurnScheduler(c.watchSession.Scheduler())
 	c.proactiveGate = conversation.NewProactiveGate()
 
+	initialSnapshot := matchstate.LoungeSnapshot()
+	if !isLounge {
+		initialSnapshot = c.deps.matchStore.PublicSnapshot(c.matchID)
+	}
 	c.writer.SendJSON(map[string]interface{}{
 		"type": "match_snapshot",
-		"data": clientSnapshot(c.deps.matchStore.PublicSnapshot(c.matchID)),
+		"data": clientSnapshot(initialSnapshot),
 	})
-	if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
-		c.writer.SendJSON(map[string]interface{}{
-			"type": "match_clock",
-			"data": clockStore.Clock(c.matchID),
-		})
+	if !isLounge {
+		if clockStore, ok := c.deps.matchStore.(matchstate.ClockRepository); ok {
+			c.writer.SendJSON(map[string]interface{}{
+				"type": "match_clock",
+				"data": clockStore.Clock(c.matchID),
+			})
+		}
 	}
 	if userID := c.identity.Get(); userID != "" {
 		c.scheduleRecoveredObservations(userID)
@@ -1006,12 +1020,30 @@ func (c *watchConnection) readMessages() {
 			})
 
 		case "interrupt":
+			transcript := str(req, "transcript")
+			durationMs, _ := intField(req, "durationMs")
+			manual, hasManual := req["manual"].(bool)
+			if !hasManual && strings.TrimSpace(transcript) == "" && durationMs == 0 {
+				// 兼容既有客户端手动点击打断帧（无 transcript/durationMs 字段）
+				manual = true
+			}
+			verdict := speech.EvaluateBargeIn(transcript, durationMs, manual)
+			if !verdict.ShouldInterrupt {
+				log.Printf("barge-in filtered: user=%q match=%q transcript=%q duration_ms=%d reason=%s",
+					c.identity.Get(), c.matchID, transcript, durationMs, verdict.Reason)
+				c.writer.SendJSON(map[string]interface{}{
+					"type":   "barge_in_filtered",
+					"reason": verdict.Reason,
+				})
+				continue
+			}
 			c.scheduleLookups.Cancel()
 			c.scheduler.Interrupt()
 
 			c.writer.SendJSON(map[string]interface{}{
 				"type":       "interrupt",
 				"expression": "listening",
+				"reason":     verdict.Reason,
 			})
 
 		case "user_speech":

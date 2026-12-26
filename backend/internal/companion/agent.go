@@ -43,6 +43,7 @@ type Agent struct {
 	encyclopediaSynth          *EncyclopediaSynthesizer
 	liveQuerier                *datasource.LiveFootballQuerier
 	webSearch                  WebSearchProvider
+	runtimeCtx                 *RuntimeContextProvider
 	triggerStates              *knowledgeTriggerStates
 	lifecycleStates            *knowledgeLifecycleStates
 	comfortSent                *goalComfortOnce
@@ -77,7 +78,36 @@ func (a *Agent) WithRealizer(realizer ReplyRealizer, timeout time.Duration) *Age
 	if timeout > 0 {
 		a.realizeTimeout = timeout
 	}
+	if llmRealizer, ok := realizer.(*LLMReplyRealizer); ok && a.runtimeCtx != nil {
+		llmRealizer.WithRuntimeContext(a.runtimeCtx)
+	}
 	return a
+}
+
+// WithRuntimeContext 挂载统一的人格分片、T0-T4 情感记忆与足球迷生活池运行时上下文组装器。
+func (a *Agent) WithRuntimeContext(provider *RuntimeContextProvider) *Agent {
+	a.runtimeCtx = provider
+	if llmRealizer, ok := a.realizer.(*LLMReplyRealizer); ok && provider != nil {
+		llmRealizer.WithRuntimeContext(provider)
+	}
+	if a.encyclopediaSynth != nil && provider != nil {
+		a.encyclopediaSynth.WithRuntimeContext(provider)
+	}
+	return a
+}
+
+func (a *Agent) dynamicTurnContext(ctx context.Context, userID, matchID string, proactive bool, now time.Time) DynamicContext {
+	if a == nil || a.runtimeCtx == nil || strings.TrimSpace(userID) == "" {
+		return DynamicContext{}
+	}
+	guard := a.activeMatchGuard(ctx, matchID)
+	return a.runtimeCtx.BuildDynamicContext(ctx, DynamicContextRequest{
+		UserID:    userID,
+		MatchID:   matchID,
+		InPlay:    guard.InPlay,
+		Proactive: proactive,
+		Now:       now,
+	})
 }
 
 // WithRouter attaches the ADR-0009 LLM intent router. Nil or a client whose
@@ -707,6 +737,9 @@ func (a *Agent) HandleBoundaryRequest(ctx context.Context, req AgentBoundaryRequ
 	// C2 writer hook: open-thread candidates ride on the same trace as the
 	// turn (memory.append_thread) so every loop the ledger opens is auditable.
 	a.observeTurnThreads(ctx, req.UserID, req.SignalID, req.Text, req.FactRefresh, intent, reply, req.Now, &trace)
+	if a.runtimeCtx != nil && req.FactRefresh == "" {
+		a.runtimeCtx.ObserveUserTurn(ctx, req.UserID, intent, req.Text, req.Now)
+	}
 	if decision != nil {
 		decision.UsedMemoryIDs = relationshipMemoryIDsUsedByReply(reply, *decision)
 		trace.RelationshipDecision = decision
@@ -1510,14 +1543,23 @@ func (a *Agent) realizeReply(ctx context.Context, req AgentBoundaryRequest, inte
 	}
 	memoryContext := a.recallMemoryBlock(ctx, req.UserID, req.Text, trace)
 	portraitContext := a.portraitMemoryBlock(ctx, req.UserID, trace)
+	dyn := a.dynamicTurnContext(ctx, req.UserID, req.MatchID, intent == IntentMatchReaction, req.Now)
+	if dyn.LifePoolItemID != "" && trace != nil {
+		trace.ToolCalls = append(trace.ToolCalls, ToolCall{
+			Name: "lifepool.select",
+			Args: map[string]string{"itemId": dyn.LifePoolItemID},
+		})
+	}
 	realized, err := a.realizer.Realize(realizeCtx, RealizationRequest{
-		UserInput:       req.Text,
-		Intent:          intent,
-		Grounding:       grounding,
-		Decision:        decision,
-		MemoryContext:   memoryContext,
-		PortraitContext: portraitContext,
-		ReliableText:    reliable,
+		UserInput:        req.Text,
+		Intent:           intent,
+		Grounding:        grounding,
+		Decision:         decision,
+		MemoryContext:    memoryContext,
+		PortraitContext:  portraitContext,
+		AffectiveContext: dyn.AffectiveBlock,
+		LifePoolContext:  dyn.LifePoolBlock,
+		ReliableText:     reliable,
 	})
 	if err != nil || strings.TrimSpace(realized.Text) == "" {
 		if err != nil {

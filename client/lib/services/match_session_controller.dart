@@ -1541,6 +1541,10 @@ class PendingAudio {
   /// 微标注;不进对话流。
   final String? backchannelText;
 
+  /// 口播文本与词级时间戳（BreezeBlue / lipsync-text.js 优先级 1 口型驱动）。
+  final String? spokenText;
+  final List<Map<String, dynamic>>? wordTimestamps;
+
   const PendingAudio({
     required this.mime,
     this.traceId,
@@ -1550,6 +1554,8 @@ class PendingAudio {
     this.byteLength,
     this.skip = false,
     this.backchannelText,
+    this.spokenText,
+    this.wordTimestamps,
   });
 
   PendingAudio copyWith({bool? skip}) => PendingAudio(
@@ -1561,6 +1567,8 @@ class PendingAudio {
         byteLength: byteLength,
         skip: skip ?? this.skip,
         backchannelText: backchannelText,
+        spokenText: spokenText,
+        wordTimestamps: wordTimestamps,
       );
 }
 

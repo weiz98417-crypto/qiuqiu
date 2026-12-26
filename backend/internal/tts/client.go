@@ -91,9 +91,10 @@ func (c *Client) CircuitState() resilience.State {
 }
 
 type SynthesizeResult struct {
-	AudioData []byte
-	Duration  time.Duration
-	MimeType  string
+	AudioData      []byte
+	Duration       time.Duration
+	MimeType       string
+	WordTimestamps []WordTiming
 }
 
 // Synthesize 调 Miimo TTS 合成整段音频。VoiceOpts.Instruction 作为表演

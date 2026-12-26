@@ -73,7 +73,7 @@ func (s *journalService) afterPostMatch(ctx context.Context, userID, matchID str
 }
 
 func (s *journalService) generatePostMatch(ctx context.Context, userID, matchID string) (bool, error) {
-	if s == nil || s.store == nil || strings.TrimSpace(matchID) == "" {
+	if s == nil || s.store == nil || strings.TrimSpace(matchID) == "" || matchstate.IsLoungeMatch(matchID) {
 		return false, nil
 	}
 	journalCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

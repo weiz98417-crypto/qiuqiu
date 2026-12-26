@@ -74,6 +74,27 @@ class Live2dViewState extends State<Live2dView> {
     evaluateJS('window.qLipSync && qLipSync.queue(${jsonEncode(dataUrl)})');
   }
 
+  /// Hands sentence text and BreezeBlue word timestamps to the Live2D surface
+  /// to drive precision Chinese text-based lip sync (lipsync-text.js).
+  void queueLipSyncWords(
+    String text,
+    List<Map<String, dynamic>> wordTimestamps, {
+    String? pcmBase64,
+  }) {
+    if (text.trim().isEmpty && wordTimestamps.isEmpty) return;
+    if (kIsWeb) {
+      live2d_bridge.sendLive2dWords(
+        text,
+        wordTimestamps,
+        pcmBase64: pcmBase64,
+      );
+      return;
+    }
+    evaluateJS(
+      'window.qLipSync && qLipSync.queueWords && qLipSync.queueWords(${jsonEncode(text)}, ${jsonEncode(wordTimestamps)}, ${jsonEncode(pcmBase64 ?? '')})',
+    );
+  }
+
   /// Starts lip-sync analysis, aligned with platform audio playback start.
   void startLipSync() {
     if (kIsWeb) {

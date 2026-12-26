@@ -105,7 +105,14 @@ func handleMatchCatalog(store matchstate.Repository, cfg *config.Config) http.Ha
 			http.Error(w, "比赛列表暂时不可用", http.StatusServiceUnavailable)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"matches": matches})
+		filtered := make([]matchstate.MatchSummary, 0, len(matches))
+		for _, m := range matches {
+			if matchstate.IsLoungeMatch(m.MatchID) {
+				continue
+			}
+			filtered = append(filtered, m)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"matches": filtered})
 	}
 }
 
@@ -545,6 +552,13 @@ func (m matchAPI) handleSetAutomation(w http.ResponseWriter, r *http.Request) {
 // 视图（判定在方法内用 authz.view，与迁移前一致）。
 func (m matchAPI) handleGetClock(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
+	if matchstate.IsLoungeMatch(matchID) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"clock":    matchstate.MatchClock{MatchID: matchstate.LoungeMatchID, Period: "off_match"},
+			"snapshot": clientSnapshot(matchstate.LoungeSnapshot()),
+		})
+		return
+	}
 	clockStore, ok := m.store.(matchstate.ClockRepository)
 	if !ok {
 		http.Error(w, "match clock unavailable", http.StatusNotImplemented)
@@ -875,6 +889,13 @@ func (m matchAPI) handleFactRevisions(w http.ResponseWriter, r *http.Request) {
 // handleGetConfig 公开可降级读：匿名视图抹掉 integrity 审计细节。
 func (m matchAPI) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
+	if matchstate.IsLoungeMatch(matchID) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"config":   matchstate.LoungeConfig(),
+			"snapshot": clientSnapshot(matchstate.LoungeSnapshot()),
+		})
+		return
+	}
 	matchConfig := m.store.Config(matchID)
 	snapshot := m.store.PublicSnapshot(matchID)
 	_, operatorView := m.authz.view(r, auth.ScopeOperatorTraceRead)
@@ -948,6 +969,10 @@ func (m matchAPI) handleSetLifecycle(w http.ResponseWriter, r *http.Request) {
 // 拿到审计事件与冲突列表。
 func (m matchAPI) handleGetEvents(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
+	if matchstate.IsLoungeMatch(matchID) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"events": []matchstate.MatchEvent{}})
+		return
+	}
 	events := m.store.PublicEvents(matchID)
 	_, operatorView := m.authz.view(r, auth.ScopeOperatorTraceRead)
 	if operatorView {
@@ -972,6 +997,12 @@ func (m matchAPI) handleGetEvents(w http.ResponseWriter, r *http.Request) {
 // handleGetState 公开可降级读：匿名拿公开快照。
 func (m matchAPI) handleGetState(w http.ResponseWriter, r *http.Request) {
 	matchID := r.PathValue("matchId")
+	if matchstate.IsLoungeMatch(matchID) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"snapshot": clientSnapshot(matchstate.LoungeSnapshot()),
+		})
+		return
+	}
 	snapshot := m.store.PublicSnapshot(matchID)
 	_, operatorView := m.authz.view(r, auth.ScopeOperatorTraceRead)
 	if !operatorView {

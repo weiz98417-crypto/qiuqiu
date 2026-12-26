@@ -39,6 +39,9 @@ func (m *StoreMemoryTools) WithTurnReader(reader ConversationTurnReader) *StoreM
 
 func (m *StoreMemoryTools) Snapshot(ctx context.Context, matchID string) (matchstate.Snapshot, error) {
 	_ = ctx
+	if matchstate.IsLoungeMatch(matchID) {
+		return matchstate.LoungeSnapshot(), nil
+	}
 	return m.store.PublicSnapshot(matchID), nil
 }
 

@@ -50,6 +50,8 @@ type Config struct {
 	TheSportsDBKey    string
 	// MiMo 原生联网搜索热开关（日常/赛前/赛后按需，赛中禁用防剧透）
 	WebSearchEnabled bool
+	// RSS 自动抓取周期（分钟）；0 表示仅由运营台手动触发
+	RSSAutoFetchMinutes int
 	// 本地 TTS 腿（tts-supply-switch）：端点留空即本地腿整体不存在
 	// （健康探测/三态本地选项随之消失，云 API 现役）。端点形态=OpenAI
 	// 兼容 /v1/audio/speech（自托管 Fun-CosyVoice3，见 docs/deploy/local-tts.md）。
@@ -172,6 +174,7 @@ func Load() *Config {
 		FootballDataToken:          strings.TrimSpace(os.Getenv("FOOTBALL_DATA_TOKEN")),
 		TheSportsDBKey:             getEnv("THESPORTSDB_KEY", "123"),
 		WebSearchEnabled:           getEnvBool("WEB_SEARCH_ENABLED", true),
+		RSSAutoFetchMinutes:        getEnvInt("RSS_AUTO_FETCH_MINUTES", 0),
 		RecallDecayDays:            getEnvInt("RECALL_DECAY_DAYS", 14),
 		KnowledgeDir:               strings.TrimSpace(getEnv("KNOWLEDGE_DIR", "")),
 		DeletionRegistryDir:        strings.TrimSpace(getEnv("QIUQIU_DELETION_REGISTRY_DIR", "")),

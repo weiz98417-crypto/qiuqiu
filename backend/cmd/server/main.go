@@ -488,15 +488,23 @@ func main() {
 	// 情感记忆（T0-T4 半衰期 + Sleep-time 异步整合）与 84 条足球迷生活池（阶段 3）
 	var affectiveStore *memory.AffectiveStore
 	var personaPool *pgxpool.Pool
+	var lifePoolSvc *relationship.LifePoolService
 	if cfg.DatabaseURL != "" {
 		if pPool, err := pgxpool.New(context.Background(), cfg.DatabaseURL); err == nil {
 			defer pPool.Close()
 			personaPool = pPool
 			affectiveStore = memory.NewAffectiveStoreFromPool(pPool)
-			lifePoolSvc := relationship.NewLifePoolService(pPool)
+			lifePoolSvc = relationship.NewLifePoolService(pPool)
 			_ = lifePoolSvc.SeedDefaults(context.Background())
 		}
+	} else {
+		lifePoolSvc = relationship.NewLifePoolService(nil)
 	}
+	runtimeCtxProvider := companion.NewRuntimeContextProvider(
+		companion.NewPostgresPersonaLoader(personaPool),
+		affectiveStore,
+		lifePoolSvc,
+	)
 	// 订阅簿（openspec/changes/season-subscription）：有库走 Postgres
 	//（migration 047），无库走内存实现。
 	var subscriptionStore proactive.SubscriptionStore = proactive.NewMemorySubscriptionStore()
@@ -705,12 +713,40 @@ func main() {
 	if recoveryStore, ok := journalStore.(*journal.PostgresStore); ok {
 		background.Go(func() { runJournalRecovery(memoryCtx, recoveryStore, journalService, privacyService) })
 	}
+	if rssFetcher != nil && cfg.RSSAutoFetchMinutes > 0 {
+		interval := time.Duration(cfg.RSSAutoFetchMinutes) * time.Minute
+		background.Go(func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-memoryCtx.Done():
+					return
+				case <-ticker.C:
+					fCtx, cancel := context.WithTimeout(memoryCtx, 45*time.Second)
+					if rep, err := rssFetcher.FetchAll(fCtx); err != nil && !errors.Is(err, context.Canceled) {
+						log.Printf("rss auto-fetch error: %v", err)
+					} else if rep.Inserted > 0 {
+						log.Printf("rss auto-fetch: inserted=%d feeds=%d", rep.Inserted, rep.FetchedFeeds)
+					}
+					cancel()
+				}
+			}
+		})
+	}
 	if llmClient != nil {
-		companionAgent.WithRealizer(companion.NewLLMReplyRealizer(llmClient), cfg.CompanionRealizerTimeout())
+		companionAgent.WithRealizer(
+			companion.NewLLMReplyRealizer(llmClient).WithRuntimeContext(runtimeCtxProvider),
+			cfg.CompanionRealizerTimeout(),
+		)
 	}
 	if encyclopediaStore != nil {
-		companionAgent.WithEncyclopedia(encyclopediaStore, companion.NewEncyclopediaSynthesizer(llmClient))
+		companionAgent.WithEncyclopedia(
+			encyclopediaStore,
+			companion.NewEncyclopediaSynthesizer(llmClient).WithRuntimeContext(runtimeCtxProvider),
+		)
 	}
+	companionAgent.WithRuntimeContext(runtimeCtxProvider)
 	companionAgent.WithLiveFootballQuerier(liveQuerier)
 	companionAgent.WithWebSearch(webSearchClient)
 	// ADR-0009 intent router: keyword-miss turns route through mimo-v2.5 when
@@ -843,11 +879,15 @@ func main() {
 	encyclopediaAPIHandler := handleEncyclopediaAPI(encyclopediaAPI{
 		cfg: cfg, authz: authz, store: encyclopediaStore,
 		embedder: knowledgeEmbedder, rssFetcher: rssFetcher, webSearch: webSearchClient,
+		writes: operatorWrites, operators: operatorStore,
+		matches: matchStore, traces: traceReader, ledger: interactionLedger,
 	})
 	mux.Handle("/api/console/encyclopedia/", encyclopediaAPIHandler)
 	mux.Handle("/api/console/evals/", encyclopediaAPIHandler)
 	personaAPIHandler := handlePersonaAPI(personaAPI{
 		cfg: cfg, authz: authz, pool: personaPool, affectiveStore: affectiveStore,
+		writes: operatorWrites, operators: operatorStore,
+		onPersonaChanged: runtimeCtxProvider.InvalidatePersonaCache,
 	})
 	mux.Handle("/api/console/persona/", personaAPIHandler)
 	mux.Handle("/api/console/memory/consolidate", personaAPIHandler)
@@ -980,10 +1020,9 @@ func runtimeTTSAudio() []byte {
 	return asr.PCM16ToWAV(make([]byte, 64000))
 }
 
-// configuredTTSSupply 装配语音供给三态开关（tts-supply-switch）：云腿
-// 照旧（configuredSpeechSynthesizer），本地腿按 QIUQIU_TTS_LOCAL_URL 可
-// 选配置并起健康探测循环；初始三态从持久层恢复。默认态（cloud）下每条
-// 调用路径原样透传云腿——云 API 行为与开关引入前一致。
+// configuredTTSSupply 装配语音供给开关（tts-supply-switch）：
+// 云端支持主备手动切换（BreezeBlue 小知主力 + MiMo 备选），绝不单句中途混声；
+// 本地腿按 QIUQIU_TTS_LOCAL_URL 可选配置并起健康探测循环；初始三态从持久层恢复。
 func configuredTTSSupply(cfg *config.Config) (*tts.SupplySwitch, *tts.LocalProbe, ttssupply.Store) {
 	cloud := configuredSpeechSynthesizer(cfg)
 	var local *tts.LocalClient
@@ -992,6 +1031,29 @@ func configuredTTSSupply(cfg *config.Config) (*tts.SupplySwitch, *tts.LocalProbe
 		local = local.WithModel(cfg.TTSLocalModel).WithVoice(cfg.TTSLocalVoice)
 	}
 	supply := tts.NewSupplySwitch(cloud, local)
+	if cfg != nil {
+		if cfg.BreezeAPIKey != "" {
+			if bc, ok := cloud.(*tts.BreezeClient); ok {
+				supply.WithCloudProvider("breeze", bc)
+			} else {
+				supply.WithCloudProvider("breeze", tts.NewBreezeClient(cfg.BreezeAPIKey).
+					WithBaseURL(cfg.BreezeBaseURL).
+					WithModel(cfg.BreezeTTSModel).
+					WithVoice(cfg.BreezeTTSVoice).
+					WithGain(cfg.BreezeTTSGain))
+			}
+		}
+		if cfg.MiMoAPIKey != "" {
+			if mc, ok := cloud.(*tts.Client); ok {
+				supply.WithCloudProvider("mimo", mc)
+			} else {
+				supply.WithCloudProvider("mimo", tts.NewClient(cfg.MiMoAPIKey).
+					WithBaseURL(cfg.MiMoBaseURL).
+					WithModel("mimo-v2.5-tts").
+					WithVoice(cfg.MiMoVoice))
+			}
+		}
+	}
 	probeInterval := tts.DefaultProbeInterval
 	if cfg != nil && cfg.TTSLocalProbeSeconds > 0 {
 		probeInterval = time.Duration(cfg.TTSLocalProbeSeconds) * time.Second

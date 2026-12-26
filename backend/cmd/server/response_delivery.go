@@ -57,6 +57,15 @@ func (sink websocketResponseSink) DeliverAudio(ctx context.Context, delivery con
 		"deliveryKey": delivery.DeliveryKey,
 		"source":      delivery.Source,
 	}
+	if delivery.SentenceIndex > 0 {
+		message["sentenceIndex"] = delivery.SentenceIndex
+	}
+	if strings.TrimSpace(delivery.SpokenText) != "" {
+		message["spokenText"] = delivery.SpokenText
+	}
+	if len(delivery.WordTimestamps) > 0 {
+		message["wordTimestamps"] = delivery.WordTimestamps
+	}
 	return sink.writer.SendAudioContext(ctx, message, delivery.Data)
 }
 
@@ -76,8 +85,7 @@ func (sink websocketResponseSink) DeliverStatus(ctx context.Context, status conv
 
 // collectingResponseSink 是操作台 HTTP 语音路径的 ResponseSink：帧不外发，
 // 原地收集供 HTTP 响应返回（voice-streaming-delivery 3.1 双装配线合一——
-// WS 与 HTTP 两条装配线的差异从此只剩 sink 实现）。句粒度路径一句一帧，
-// frames 保留全序；Audio 返回合并视图。
+// WS 与 HTTP 两条装配线的差异从此只剩 sink 实现）。
 type collectingResponseSink struct {
 	reply    conversation.ReplyDelivery
 	frames   []conversation.AudioDelivery
@@ -99,8 +107,6 @@ func (sink *collectingResponseSink) DeliverStatus(_ context.Context, status conv
 	return nil
 }
 
-// Audio 返回收集的音频帧。句粒度投递降级回整段后（2026-10-01 盲测裁决）
-// 恒为单帧；多帧合并逻辑随 deliverStreaming 删除（git 历史可查）。
 func (sink *collectingResponseSink) Audio() conversation.AudioDelivery {
 	if len(sink.frames) == 0 {
 		return conversation.AudioDelivery{}
@@ -121,30 +127,47 @@ func mediaDeliveryRecorder(agent *companion.Agent) conversation.MediaDeliveryRec
 	})
 }
 
-type responseSpeechSynthesizer struct{ synthesizer speechSynthesizer }
+type responseSpeechSynthesizer struct {
+	synthesizer   speechSynthesizer
+	allowSentence bool
+}
 
 func (adapter responseSpeechSynthesizer) SynthesizeResponse(ctx context.Context, text string, presentation relationship.PresentationPlan, acts []relationship.CommunicationAct) (conversation.SynthesizedAudio, error) {
 	result, err := synthesizeReply(ctx, adapter.synthesizer, text, presentation, acts)
 	if err != nil {
 		return conversation.SynthesizedAudio{}, err
 	}
-	return conversation.SynthesizedAudio{Data: result.AudioData, MIME: result.MimeType}, nil
+	return conversation.SynthesizedAudio{
+		Data:           result.AudioData,
+		MIME:           result.MimeType,
+		WordTimestamps: result.WordTimestamps,
+	}, nil
+}
+
+func (adapter responseSpeechSynthesizer) SupportsSentenceStreaming() bool {
+	if !adapter.allowSentence || adapter.synthesizer == nil {
+		return false
+	}
+	if cap, ok := adapter.synthesizer.(conversation.SentenceStreamingCapability); ok {
+		return cap.SupportsSentenceStreaming()
+	}
+	return false
 }
 
 func newResponseDeliveryService(writer *wsWriter, agent *companion.Agent, synthesizer speechSynthesizer, tracker *replyDeliveryTracker) *conversation.ResponseDeliveryService {
 	var audioSynthesizer conversation.ResponseAudioSynthesizer
 	if synthesizer != nil {
-		audioSynthesizer = responseSpeechSynthesizer{synthesizer: synthesizer}
+		audioSynthesizer = responseSpeechSynthesizer{synthesizer: synthesizer, allowSentence: true}
 	}
 	return conversation.NewResponseDeliveryService(websocketResponseSink{writer: writer}, audioSynthesizer, tracker, mediaDeliveryRecorder(agent))
 }
 
 // collectingDeliveryService 组装操作台 HTTP 语音路径的请求内投递服务：
-// 收集型 sink + 请求内内存 tracker（一次性回合无跨推送去重需求）。
+// 收集型 sink + 请求内内存 tracker（一次性回合单段完整 WAV 输出）。
 func collectingDeliveryService(agent *companion.Agent, synthesizer speechSynthesizer, sink conversation.ResponseSink) *conversation.ResponseDeliveryService {
 	var audioSynthesizer conversation.ResponseAudioSynthesizer
 	if synthesizer != nil {
-		audioSynthesizer = responseSpeechSynthesizer{synthesizer: synthesizer}
+		audioSynthesizer = responseSpeechSynthesizer{synthesizer: synthesizer, allowSentence: false}
 	}
 	return conversation.NewResponseDeliveryService(sink, audioSynthesizer, newReplyDeliveryTracker(), mediaDeliveryRecorder(agent))
 }
